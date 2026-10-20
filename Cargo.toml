@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/portal-core",
+    "crates/portal-uniffi",
+    "crates/portal-relay",
+    "spikes/windows-drag",
+]
+exclude = [
+    "apps/windows/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+base64 = "0.22"
+blake2 = "0.10"
+blake3 = "1.5"
+ciborium = "0.2"
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+snow = "0.9"
+thiserror = "1"
+tracing = "0.1"
+zeroize = { version = "1", features = ["derive"] }
+x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
