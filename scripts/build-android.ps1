@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $ndk = $env:ANDROID_NDK_HOME
 if (-not $ndk) { $ndk = $env:ANDROID_NDK_ROOT }
@@ -23,4 +23,3 @@ try {
 } finally {
     Pop-Location
 }
-

@@ -5,8 +5,8 @@ Protocol version 1 is not final and must not be deployed.
 
 ## Pairing payload
 
-The QR payload is canonical CBOR, encoded with unpadded base64url. Field names
-are the Rust struct field names:
+The QR payload is CBOR, encoded with unpadded base64url. Field names are the
+Rust struct field names:
 
 ```cddl
 pairing = {
