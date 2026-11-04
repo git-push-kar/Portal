@@ -4,6 +4,7 @@
 **Scope:** repository foundation, shared-core build, UniFFI bridge, risk spikes,
 and written platform verdicts.
 **Phase 1 status:** not started.
+**Method and tooling:** see [PHASE_0_APPROACH.md](PHASE_0_APPROACH.md).
 
 ## Verdict
 

@@ -99,6 +99,7 @@ model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 - [Threat model](docs/THREAT_MODEL.md)
 - [Compatibility and limitations](docs/COMPATIBILITY.md)
 - [Phase 0 report](docs/PHASE_0_REPORT.md)
+- [Phase 0 approach and implementation notes](docs/PHASE_0_APPROACH.md)
 - [R1: Android drag overlay](docs/spikes/R1-android-drag.md)
 - [R2: Windows drag/drop](docs/spikes/R2-windows-drag.md)
 - [R7: UniFFI](docs/spikes/R7-uniffi.md)
