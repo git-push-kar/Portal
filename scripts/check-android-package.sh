@@ -7,6 +7,7 @@ MIN_PAGE_SIZE=16384
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE=""
 LIB=""
+ABI=""
 JNI_LIBS="$ROOT/apps/android/app/src/main/jniLibs"
 
 usage() {
@@ -32,8 +33,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --lib)
       MODE="lib"
-      LIB="$2"
-      shift 2
+      LIB="${2:-}"
+      shift 2 || shift
+      if [[ $# -gt 0 && "$1" != --* ]]; then
+        ABI="$1"
+        shift
+      fi
       ;;
     --jniLibs)
       MODE="jniLibs"
@@ -60,8 +65,18 @@ fail() {
   exit 1
 }
 
+# Maps an Android ABI directory name to the ELF machine it must contain.
+abi_machine() {
+  case "$1" in
+    arm64-v8a) echo AArch64 ;;
+    x86_64) echo X86_64 ;;
+    *) fail "unsupported ABI '$1' (expected arm64-v8a or x86_64)" ;;
+  esac
+}
+
 page_alignment() {
   local lib="$1"
+  local abi="${2:-}"
   local machine
   machine="$(readelf -h "$lib" | sed -n 's/^ *Machine: *//p')"
   case "$machine" in
@@ -70,6 +85,11 @@ page_alignment() {
     *) fail "unexpected ELF machine '$machine' in $lib" ;;
   esac
   echo "abi=$EXPECTED"
+  if [[ -n "$abi" ]]; then
+    local want
+    want="$(abi_machine "$abi")"
+    [[ "$EXPECTED" == "$want" ]] || fail "$lib is $EXPECTED but sits under ABI $abi ($want)"
+  fi
 
   local load_count=0
   while read -r align; do
@@ -87,7 +107,7 @@ case "$MODE" in
     [[ -n "$LIB" ]] || fail "no library path given"
     [[ -f "$LIB" ]] || fail "library not found: $LIB"
     command -v readelf >/dev/null || fail "readelf is required"
-    page_alignment "$LIB"
+    page_alignment "$LIB" "$ABI"
     echo "ok: $LIB"
     ;;
   jniLibs)
@@ -99,7 +119,7 @@ case "$MODE" in
         found=$((found + 1))
         command -v readelf >/dev/null || fail "readelf is required"
         echo "abi_dir=$abi"
-        page_alignment "$target"
+        page_alignment "$target" "$abi"
       fi
     done
     (( found > 0 )) || fail "no libportal_uniffi.so under $JNI_LIBS/<abi>/"
