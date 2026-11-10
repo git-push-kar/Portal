@@ -5,10 +5,10 @@ pairing establishes a mutually authenticated, end-to-end encrypted session.
 After pairing, files, folders, links, text, images, and clipboard content can
 move directly over the best available local path, with a relay as fallback.
 
-**Status: Phase 0 (foundation and risk spikes). Portal is not usable yet.**
+**Status: Phase 1 in progress (trust boundary and ingestion). Portal is not usable yet.**
 There are no installers, production transports, relay service, or shipping UI.
-See [docs/PHASE_0_REPORT.md](docs/PHASE_0_REPORT.md) for verified results and
-known gaps.
+See [docs/PHASE_1_STATUS.md](docs/PHASE_1_STATUS.md) for current progress and
+[docs/PHASE_0_REPORT.md](docs/PHASE_0_REPORT.md) for the Phase 0 baseline.
 
 ## Phase 0 results
 
@@ -99,6 +99,7 @@ model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 - [Threat model](docs/THREAT_MODEL.md)
 - [Compatibility and limitations](docs/COMPATIBILITY.md)
 - [Phase 0 report](docs/PHASE_0_REPORT.md)
+- [Phase 1 status](docs/PHASE_1_STATUS.md)
 - [Phase 0 approach and implementation notes](docs/PHASE_0_APPROACH.md)
 - [R1: Android drag overlay](docs/spikes/R1-android-drag.md)
 - [R2: Windows drag/drop](docs/spikes/R2-windows-drag.md)

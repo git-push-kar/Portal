@@ -26,12 +26,14 @@ that do not work reliably.
 - An overlay cannot enumerate which apps support dragging, cannot read a drag
   until it is dropped on the overlay, and is not a substitute for a Share
   target.
-- The Share sheet is the dependable ingestion path. It will be implemented in
-  a later phase. The overlay is a best-effort bonus.
+- The Share sheet is the dependable ingestion path. `ShareActivity` accepts
+  `SEND` and `SEND_MULTIPLE`; text and link shares were verified on an API 37
+  emulator, file/image shares are not yet runtime-tested. The overlay is a
+  best-effort bonus.
 - Background execution, battery restrictions, and foreground-service rules vary
   by OEM and Android release.
-- No Android device or emulator was available in Phase 0; the overlay code has
-  not been executed.
+- The app now builds and runs on an x86_64 API 37 emulator (4 KiB pages). The
+  overlay probe and 16 KiB-page loading have not been executed on hardware.
 
 ## Network paths
 

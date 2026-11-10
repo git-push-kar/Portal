@@ -51,7 +51,7 @@ obligations the Phase 0 report already attached to it.
 | Phase | Scope | Why at this point | State |
 | --- | --- | --- | --- |
 | 0 | Repository, shared core, FFI bridge, risk spikes, written verdicts | Establish the pieces every later phase depends on, and retire the unknown platform behaviours first | Complete, conditional GO |
-| 1 | Trust boundary: keystore, QR-to-handshake binding, replay cache, SAS confirmation, authenticated session envelopes; Share target; native Windows drop target; packaging evidence | Security controls must exist before any multi-device test is treated as secure, and ingestion paths must be built on the platform decisions from Phase 0 | Not started |
+| 1 | Trust boundary: keystore, QR-to-handshake binding, replay cache, SAS confirmation, authenticated session envelopes; Share target; native Windows drop target; packaging evidence | Security controls must exist before any multi-device test is treated as secure, and ingestion paths must be built on the platform decisions from Phase 0 | In progress; see [PHASE_1_STATUS.md](PHASE_1_STATUS.md) |
 | 4 | Relay service | Rendezvous and ciphertext forwarding only matter once direct paths and sessions exist | Stub binary only |
 | Later | Packaging, code signing, revocation, previewers and sandboxing, full UI, plugin isolation | Depends on decisions and formats frozen in earlier phases | Not started |
 
