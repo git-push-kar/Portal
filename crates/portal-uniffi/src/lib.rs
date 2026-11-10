@@ -1,5 +1,7 @@
 uniffi::setup_scaffolding!();
 
+pub mod device;
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiPairingResult {
     pub ok: bool,

@@ -5,6 +5,7 @@
 //! enforces message order and checks the peer identity against the QR that
 //! started the pairing.
 
+use crate::envelope::SecureSession;
 use crate::handshake::{Handshake, HandshakeError, PairingRole};
 use crate::identity::DeviceIdentity;
 use crate::pairing::{PairingError, PairingQr};
@@ -37,6 +38,8 @@ pub enum PairingFlowError {
     NotAwaitingConfirmation,
     #[error("SAS does not match")]
     SasMismatch,
+    #[error("pairing has not been confirmed")]
+    NotConfirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +240,18 @@ impl PairingFlow {
         Ok(self.peer.clone().expect("peer set with SAS"))
     }
 
+    /// Converts a confirmed pairing into an authenticated message session.
+    ///
+    /// Only available after [`Self::confirm`] succeeded, so no application
+    /// data can flow over a channel whose SAS the user has not checked.
+    pub fn into_session(self) -> Result<SecureSession, PairingFlowError> {
+        if self.phase != PairingPhase::Confirmed {
+            return Err(PairingFlowError::NotConfirmed);
+        }
+        let transport = self.handshake.into_transport()?;
+        Ok(SecureSession::new(transport, 0))
+    }
+
     pub fn reject(&mut self) {
         if self.phase != PairingPhase::Confirmed {
             self.phase = PairingPhase::Failed;
@@ -347,6 +362,32 @@ mod tests {
                 static_pub: pair.responder_identity.static_public_bytes(),
             }
         );
+    }
+
+    #[test]
+    fn session_requires_confirmation_then_carries_messages() {
+        let mut pair = started_pair();
+        complete_handshake(&mut pair);
+        let sas = pair.initiator.sas().unwrap().to_string();
+
+        // Handshake finished but SAS not yet confirmed: no session.
+        let unconfirmed = {
+            let mut other = started_pair();
+            complete_handshake(&mut other);
+            other.initiator
+        };
+        assert!(matches!(
+            unconfirmed.into_session(),
+            Err(PairingFlowError::NotConfirmed)
+        ));
+
+        pair.initiator.confirm(&sas).unwrap();
+        pair.responder.confirm(&sas).unwrap();
+        let mut a = pair.initiator.into_session().unwrap();
+        let mut b = pair.responder.into_session().unwrap();
+        let sealed = a.seal(b"hello").unwrap();
+        assert_eq!(b.open(&sealed).unwrap(), b"hello");
+        assert!(b.open(&sealed).is_err());
     }
 
     #[test]

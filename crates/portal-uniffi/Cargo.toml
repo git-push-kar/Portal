@@ -10,6 +10,7 @@ crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
 portal-core = { path = "../portal-core" }
+thiserror.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 uniffi = { version = "0.32.2", features = ["cli", "tokio"] }
 
