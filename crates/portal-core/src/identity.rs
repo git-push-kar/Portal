@@ -102,7 +102,14 @@ impl DeviceIdentity {
         {
             return Ok(Self::from_secret(dev_id, secret));
         }
-        let identity = Self::generate();
+        // The new identity must keep the caller's device ID; otherwise the
+        // first run and every later load would disagree about who we are.
+        let static_secret = StaticSecret::random_from_rng(OsRng);
+        let identity = Self {
+            dev_id,
+            static_public: PublicKey::from(&static_secret),
+            static_secret,
+        };
         keystore
             .store_device_secret(dev_id.as_bytes(), &identity.static_secret.to_bytes())
             .map_err(|e| IdentityError::KeyStore(e.to_string()))?;
@@ -181,6 +188,8 @@ mod tests {
         let dev_id = DeviceId::generate();
         let first = DeviceIdentity::load_or_create(&store, dev_id).unwrap();
         let second = DeviceIdentity::load_or_create(&store, dev_id).unwrap();
+        assert_eq!(first.dev_id(), dev_id);
+        assert_eq!(second.dev_id(), dev_id);
         assert_eq!(first.static_public_bytes(), second.static_public_bytes());
         assert_eq!(first.secret_bytes(), second.secret_bytes());
     }
