@@ -1,9 +1,13 @@
+pub mod envelope;
 pub mod events;
 pub mod framing;
+pub mod handshake;
 pub mod handlers;
 pub mod identity;
 pub mod pairing;
+pub mod pairing_flow;
 pub mod policy;
+pub mod replay;
 pub mod rules;
 pub mod session;
 pub mod spike;

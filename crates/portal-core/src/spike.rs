@@ -3,7 +3,9 @@ use std::time::Instant;
 
 use crate::pairing::sas_from_handshake_hash;
 
-pub const SPIKE_NOISE_PARAMS: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
+/// Kept as the Phase 0 evidence name; the production handshake uses the same
+/// parameters through [`crate::handshake::NOISE_PARAMS`].
+pub const SPIKE_NOISE_PARAMS: &str = crate::handshake::NOISE_PARAMS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingSpikeResult {
