@@ -213,16 +213,10 @@ mod tests {
         initiator_qr: &PairingQr,
         responder_qr: &PairingQr,
     ) -> Result<(Handshake, Handshake), HandshakeError> {
-        let mut initiator = Handshake::new(
-            initiator_identity,
-            initiator_qr,
-            PairingRole::Initiator,
-        )?;
-        let mut responder = Handshake::new(
-            responder_identity,
-            responder_qr,
-            PairingRole::Responder,
-        )?;
+        let mut initiator =
+            Handshake::new(initiator_identity, initiator_qr, PairingRole::Initiator)?;
+        let mut responder =
+            Handshake::new(responder_identity, responder_qr, PairingRole::Responder)?;
 
         let first = initiator.write(*initiator_identity.dev_id().as_bytes())?;
         responder.read(&first).expect("read first message");
@@ -279,9 +273,12 @@ mod tests {
         let responder = DeviceIdentity::generate();
         let mut qr = qr_for(&initiator, 1_700_000_120);
         qr.psk = vec![0x99; 32];
-        let mut start =
-            Handshake::new(&initiator, &qr_for(&initiator, 1_700_000_120), PairingRole::Initiator)
-                .unwrap();
+        let mut start = Handshake::new(
+            &initiator,
+            &qr_for(&initiator, 1_700_000_120),
+            PairingRole::Initiator,
+        )
+        .unwrap();
         let mut accept = Handshake::new(&responder, &qr, PairingRole::Responder).unwrap();
         let first = start.write(*initiator.dev_id().as_bytes()).unwrap();
         accept.read(&first).unwrap();

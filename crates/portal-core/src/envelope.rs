@@ -303,7 +303,10 @@ mod tests {
         let mut sender = SecureSession::new(initiator, 0);
         let mut receiver = SecureSession::new(responder, 1);
         let ciphertext = sender.seal(b"stale epoch").unwrap();
-        assert_eq!(receiver.open(&ciphertext), Err(EnvelopeError::EpochMismatch));
+        assert_eq!(
+            receiver.open(&ciphertext),
+            Err(EnvelopeError::EpochMismatch)
+        );
     }
 
     #[test]

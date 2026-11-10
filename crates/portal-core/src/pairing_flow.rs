@@ -289,8 +289,7 @@ mod tests {
         let qr = qr_for(&initiator_identity);
         let mut cache = ReplayCache::new();
         let initiator = PairingFlow::initiator(&initiator_identity, qr.clone(), NOW).unwrap();
-        let responder =
-            PairingFlow::responder(&responder_identity, qr, NOW, &mut cache).unwrap();
+        let responder = PairingFlow::responder(&responder_identity, qr, NOW, &mut cache).unwrap();
         Pair {
             initiator,
             responder,
@@ -313,21 +312,14 @@ mod tests {
         let mut pair = started_pair();
         complete_handshake(&mut pair);
 
-        assert_eq!(
-            pair.initiator.phase(),
-            PairingPhase::AwaitingConfirmation
-        );
-        assert_eq!(
-            pair.responder.phase(),
-            PairingPhase::AwaitingConfirmation
-        );
+        assert_eq!(pair.initiator.phase(), PairingPhase::AwaitingConfirmation);
+        assert_eq!(pair.responder.phase(), PairingPhase::AwaitingConfirmation);
         let initiator_sas = pair.initiator.sas().unwrap().to_string();
         let responder_sas = pair.responder.sas().unwrap().to_string();
         assert_eq!(initiator_sas, responder_sas);
 
         // Each user types the code shown on the other device.
-        let responder_view =
-            pair.responder.confirm(&initiator_sas).unwrap();
+        let responder_view = pair.responder.confirm(&initiator_sas).unwrap();
         let initiator_view = pair.initiator.confirm(&responder_sas).unwrap();
 
         assert_eq!(
@@ -378,8 +370,7 @@ mod tests {
         let qr = qr_for(&initiator_identity);
         let mut cache = ReplayCache::new();
         PairingFlow::responder(&responder_identity, qr.clone(), NOW, &mut cache).unwrap();
-        let error =
-            PairingFlow::responder(&responder_identity, qr, NOW, &mut cache).unwrap_err();
+        let error = PairingFlow::responder(&responder_identity, qr, NOW, &mut cache).unwrap_err();
         assert!(matches!(
             error,
             PairingFlowError::Replay(ReplayError::AlreadyUsed)
@@ -409,8 +400,7 @@ mod tests {
     fn initiator_rejects_a_qr_it_did_not_generate() {
         let initiator_identity = DeviceIdentity::generate();
         let other = DeviceIdentity::generate();
-        let error =
-            PairingFlow::initiator(&initiator_identity, qr_for(&other), NOW).unwrap_err();
+        let error = PairingFlow::initiator(&initiator_identity, qr_for(&other), NOW).unwrap_err();
         assert!(matches!(error, PairingFlowError::IdentityMismatch));
     }
 

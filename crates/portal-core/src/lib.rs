@@ -1,8 +1,8 @@
 pub mod envelope;
 pub mod events;
 pub mod framing;
-pub mod handshake;
 pub mod handlers;
+pub mod handshake;
 pub mod identity;
 pub mod pairing;
 pub mod pairing_flow;
