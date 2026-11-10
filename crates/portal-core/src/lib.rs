@@ -4,6 +4,7 @@ pub mod framing;
 pub mod handlers;
 pub mod handshake;
 pub mod identity;
+pub mod keystore;
 pub mod pairing;
 pub mod pairing_flow;
 pub mod policy;
