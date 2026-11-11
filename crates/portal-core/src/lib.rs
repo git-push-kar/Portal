@@ -12,6 +12,7 @@ pub mod pairing;
 pub mod pairing_flow;
 pub mod peers;
 pub mod policy;
+pub mod relay;
 pub mod replay;
 pub mod rules;
 pub mod session;

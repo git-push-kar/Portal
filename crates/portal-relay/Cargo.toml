@@ -3,3 +3,8 @@ name = "portal-relay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Portal rendezvous relay: blind splice by rotating mailbox ID"
+
+[dependencies]
+portal-core = { path = "../portal-core" }
+rand_core.workspace = true

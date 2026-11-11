@@ -136,6 +136,18 @@ impl DeviceIdentity {
     pub fn secret_bytes(&self) -> [u8; STATIC_KEY_LEN] {
         self.static_secret.to_bytes()
     }
+
+    /// X25519 between this device's static key and a peer's. Both sides of a
+    /// pairing compute the same value; nobody else can.
+    pub fn shared_secret(
+        &self,
+        peer_static: &[u8; STATIC_KEY_LEN],
+    ) -> zeroize::Zeroizing<[u8; 32]> {
+        let shared = self
+            .static_secret
+            .diffie_hellman(&PublicKey::from(*peer_static));
+        zeroize::Zeroizing::new(shared.to_bytes())
+    }
 }
 
 #[cfg(test)]

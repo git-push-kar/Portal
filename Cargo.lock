@@ -779,6 +779,10 @@ dependencies = [
 [[package]]
 name = "portal-relay"
 version = "0.1.0"
+dependencies = [
+ "portal-core",
+ "rand_core",
+]
 
 [[package]]
 name = "portal-uniffi"
