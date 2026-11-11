@@ -26,7 +26,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -52,13 +54,13 @@ class ShareActivity : ComponentActivity() {
         PortalCore.start(this)
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val state by PortalCore.state.collectAsState()
-                    if (selected.value == null) selected.value = state.peers.firstOrNull()?.deviceIdHex
-                    Screen(state)
-                    state.requests.firstOrNull()?.let { RequestDialog(this@ShareActivity, it) }
+            PortalTheme {
+                val state by PortalCore.state.collectAsState()
+                if (selected.value == null) {
+                    selected.value = PortalCore.preferredPeer()?.deviceIdHex ?: state.peers.firstOrNull()?.deviceIdHex
                 }
+                Screen(state)
+                state.requests.firstOrNull()?.let { RequestDialog(this@ShareActivity, it) }
             }
         }
     }
@@ -78,13 +80,36 @@ class ShareActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Send with Portal", style = MaterialTheme.typography.headlineSmall)
+            val transfer = transferId.value?.let { state.transfers[it] }
+            val through = status.value == "Sent." || transfer?.state == "done"
+            val inFlight = sending.value || (transfer != null && transfer.state != "done" && !transfer.state.startsWith("failed"))
+            // Items shrink and fade into the portal once they are on their way.
+            val suck by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (inFlight || through) 0f else 1f,
+                animationSpec = androidx.compose.animation.core.tween(650),
+                label = "suck",
+            )
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                PortalRing(size = 190.dp, busy = inFlight)
+                if (through) {
+                    Text("Through the portal", style = MaterialTheme.typography.titleMedium, color = PortalCyan)
+                }
+            }
             val list = items.value
             if (list.isEmpty()) {
                 Text("Nothing Portal can send was shared.")
             } else {
                 Text("${list.size} item(s)")
                 LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .graphicsLayer {
+                            scaleX = 0.4f + 0.6f * suck
+                            scaleY = 0.4f + 0.6f * suck
+                            alpha = suck
+                            translationY = -260f * (1f - suck)
+                            rotationZ = 25f * (1f - suck)
+                        },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(list) { item -> ItemRow(item) }

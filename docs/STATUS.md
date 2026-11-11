@@ -21,6 +21,28 @@ are kept as dated records.
 Phases 2 and 3 were not named in the Phase 0 documents; they are defined here
 by what was built.
 
+## Drag, notify, ask (2026-11-11)
+
+| Feature | Verified |
+| --- | --- |
+| Phone gate: global drag opens a half-circle portal; drop sends | Emulator (drag test source) → Windows pop-up → Copy puts it on the clipboard |
+| Windows gate: any drag shows the portal at the top; drop sends text, links, or files | Simulated pointer drags → emulator notification / request |
+| Received text and links → notification with Copy (and Open) | Both platforms |
+| Incoming files ask first; “Always allow” per device (risky files still ask) | Core tests + both apps; 75 KB and 60 MB transfers, checksums match |
+| Progress only when a transfer runs longer than ~1 s; “Received” afterwards | 60 MB Windows → emulator showed live progress then “Received” |
+| Portal look across both apps (theme, ring, send/receive animations) | Screenshots |
+
+Limits found while testing:
+
+- Android routes drags to other apps only when the source app starts a
+  global drag; many apps do not. Share and “Send files…” remain the reliable
+  path. Files dragged into the phone gate also need the source's read grant.
+- The Windows gate shows faintly for any left-button drag (for example text
+  selection), because Windows has no “drag started” event. It never reads
+  anything until something is dropped into it.
+- Windows silently removes low-level mouse hooks that answer late; the hook
+  now runs on its own thread and is re-registered every 30 s.
+
 ## What works end to end
 
 Verified on this machine:
@@ -66,7 +88,6 @@ release builds unwind instead of aborting.
 | No LAN discovery (mDNS) | If a peer's IP or port changes and no relay is configured, the user has to re-pair |
 | No transfer resume | An interrupted transfer starts over |
 | No Android foreground service | The phone receives only while Portal is running |
-| No incoming-transfer approval UI | Transfers from paired devices are accepted automatically; risky files are flagged and never opened |
 | Relay without TLS | Payloads are end-to-end encrypted; mailbox IDs are visible on the path |
 | No installers / signing | Built from source only |
 | Forgetting a peer is local | The other device keeps its record until it is forgotten there too |

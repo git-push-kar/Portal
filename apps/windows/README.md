@@ -11,6 +11,15 @@ A Tauri 2 app around the shared Rust node.
 - Drop files or folders anywhere on the window to send them to the selected
   device (Tauri's native OLE drop target). Text and links go through the
   compose box.
+- **Drag gate:** while anything is being dragged anywhere in Windows, a
+  half-circle portal appears at the top of the screen (faintly at first,
+  fully when the drag is over it). Drop files, a link, or text into it to
+  send to the selected device. It is a per-pixel-alpha layered window with
+  its own OLE drop target; a low-level mouse hook on a dedicated thread only
+  detects that a drag started. `PORTAL_GATE_DEBUG=1` prints a trace.
+- **Pop-ups:** received text/links (Copy, Open), file requests (Allow / Deny
+  / Always allow from this device), progress for transfers longer than ~1 s,
+  and a “Received” card with Show in folder.
 - Listens on TCP 47100. Windows Firewall may ask for permission on first run.
 - Optional relay: `PORTAL_RELAY=host:port` or `%LOCALAPPDATA%\Portal\relay.txt`.
 

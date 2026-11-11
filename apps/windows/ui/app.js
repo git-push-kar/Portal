@@ -172,6 +172,46 @@ function onPairingResult(ok, text) {
   if (!dialog.open) dialog.showModal();
 }
 
+// ---------------------------------------------------------------- portal effects
+
+const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** A chip with `label` flies from `from` (element or point) into the portal. */
+function suckIn(label, from) {
+  const portal = $("portal");
+  if (prefersReducedMotion || !portal) return;
+  const p = portal.getBoundingClientRect();
+  const start = from instanceof Element ? from.getBoundingClientRect() : from;
+  const chip = el("div", { class: "fly" }, label);
+  document.body.append(chip);
+  const sx = (start.left ?? start.x) + (start.width ?? 0) / 2;
+  const sy = (start.top ?? start.y) + (start.height ?? 0) / 2;
+  chip.style.left = `${sx}px`;
+  chip.style.top = `${sy}px`;
+  chip.style.transform = "translate(-50%, -50%)";
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const dx = p.left + p.width / 2 - sx;
+    const dy = p.top + p.height / 2 - sy;
+    chip.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.1) rotate(540deg)`;
+    chip.style.opacity = "0";
+    chip.style.filter = "blur(3px)";
+  }));
+  setTimeout(() => chip.remove(), 700);
+  pulse();
+}
+
+function pulse() {
+  const portal = $("portal");
+  if (!portal) return;
+  portal.classList.remove("pulse");
+  void portal.offsetWidth;
+  portal.classList.add("pulse");
+}
+
+function busy(on) {
+  $("portal")?.classList.toggle("busy", on);
+}
+
 // ---------------------------------------------------------------- sending
 
 $("target").addEventListener("change", (e) => {
@@ -185,6 +225,8 @@ $("compose").addEventListener("submit", async (e) => {
   if (!text.trim() || !state.target) return;
   $("send-text").disabled = true;
   setStatus("Sending…", "info");
+  suckIn(text.length > 40 ? `${text.slice(0, 40)}…` : text, $("text"));
+  busy(true);
   try {
     await invoke("send_text", { peer: state.target, text });
     $("text").value = "";
@@ -192,6 +234,7 @@ $("compose").addEventListener("submit", async (e) => {
   } catch (err) {
     setStatus(`Could not send: ${err}`, "error");
   } finally {
+    busy(false);
     $("send-text").disabled = state.peers.length === 0;
   }
 });
@@ -205,6 +248,9 @@ async function sendPaths(paths) {
     setStatus("Pair a phone before dropping files.", "error");
     return;
   }
+  const names = paths.map((p) => p.split(/[\\/]/).pop());
+  const drop = state.lastDrop ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  names.slice(0, 4).forEach((name, i) => setTimeout(() => suckIn(name, drop), i * 120));
   try {
     await invoke("send_paths", { peer: state.target, paths });
   } catch (err) {
@@ -225,6 +271,7 @@ function meta(left) {
 }
 
 function onText(ev) {
+  pulse();
   addFeed(el("li", {},
     meta(`Text from ${ev.peer.name}`),
     el("div", { class: "body" }, ev.text),
@@ -233,6 +280,7 @@ function onText(ev) {
 }
 
 function onUrl(ev) {
+  pulse();
   addFeed(el("li", {},
     meta(`Link from ${ev.peer.name}`),
     el("div", { class: "body mono small" }, ev.url),
@@ -249,6 +297,7 @@ function onTransferStarted(ev) {
     meta(`${ev.incoming ? "Receiving" : "Sending"} ${ev.items} item(s) ${ev.incoming ? "from" : "to"} ${ev.peer.name}`),
     bar, label);
   state.transfers.set(ev.transferId, { item, bar, label, total: ev.total });
+  busy(true);
   addFeed(item);
 }
 
@@ -262,6 +311,8 @@ function onProgress(ev) {
 
 function onTransferCompleted(ev) {
   const t = state.transfers.get(ev.transferId);
+  busy(false);
+  pulse();
   if (!t) return;
   t.bar.remove();
   if (!ev.incoming) {
@@ -281,6 +332,7 @@ function onTransferCompleted(ev) {
 }
 
 function onTransferFailed(ev) {
+  busy(false);
   const t = state.transfers.get(ev.transferId);
   if (!t) {
     addFeed(el("li", {}, meta("Transfer failed"), el("div", { class: "fail" }, ev.reason)));
@@ -316,6 +368,7 @@ listen("portal-drag", ({ payload: ev }) => {
   } else {
     overlay.classList.add("hidden");
   }
+  if (ev.position) state.lastDrop = { x: ev.position.x, y: ev.position.y };
   if (ev.type === "drop" && ev.paths.length) sendPaths(ev.paths);
 });
 

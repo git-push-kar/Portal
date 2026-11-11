@@ -24,6 +24,7 @@ fun RequestDialog(context: Context, request: RequestUi) {
     val risky = request.items.any { it.risky }
     AlertDialog(
         onDismissRequest = {},
+        icon = { PortalRing(size = 64.dp, busy = true) },
         title = { Text("${request.from} wants to send ${request.items.size} file${if (request.items.size == 1) "" else "s"}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

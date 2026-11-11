@@ -79,13 +79,11 @@ class MainActivity : ComponentActivity() {
             PortalService.start(this)
         }
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    val state by PortalCore.state.collectAsState()
-                    Home(state)
-                    PairingDialog(state.pairing)
-                    state.requests.firstOrNull()?.let { RequestDialog(this@MainActivity, it) }
-                }
+            PortalTheme {
+                val state by PortalCore.state.collectAsState()
+                Home(state)
+                PairingDialog(state.pairing)
+                state.requests.firstOrNull()?.let { RequestDialog(this@MainActivity, it) }
             }
         }
     }
@@ -129,7 +127,10 @@ class MainActivity : ComponentActivity() {
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Portal", style = MaterialTheme.typography.headlineMedium)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                PortalRing(size = 56.dp, busy = state.transfers.values.any { it.state == "in progress" })
+                Text("  Portal", style = MaterialTheme.typography.headlineMedium)
+            }
             if (!state.ready) {
                 Text("Portal could not start: ${state.error ?: "starting…"}")
                 return@Column
@@ -235,7 +236,14 @@ class MainActivity : ComponentActivity() {
 
             Section("Received") {
                 if (state.inbox.isEmpty()) Text("Nothing yet.")
-                state.inbox.forEach { InboxRow(it) }
+                state.inbox.forEach { item ->
+                    // Received items emerge from the portal.
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = true,
+                        enter = androidx.compose.animation.scaleIn(initialScale = 0.6f) +
+                            androidx.compose.animation.fadeIn(),
+                    ) { InboxRow(item) }
+                }
             }
 
             HorizontalDivider()

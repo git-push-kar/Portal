@@ -355,10 +355,15 @@ pub fn run() {
                 let payload = match drop {
                     DragDropEvent::Enter { .. } => json!({ "type": "enter" }),
                     DragDropEvent::Leave => json!({ "type": "leave" }),
-                    DragDropEvent::Drop { paths, .. } => json!({
-                        "type": "drop",
-                        "paths": paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>()
-                    }),
+                    DragDropEvent::Drop { paths, position } => {
+                        // Logical pixels, so the UI can animate from the drop point.
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        json!({
+                            "type": "drop",
+                            "paths": paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+                            "position": { "x": position.x / scale, "y": position.y / scale }
+                        })
+                    }
                     _ => return,
                 };
                 let _ = window.emit("portal-drag", payload);

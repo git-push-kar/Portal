@@ -19,8 +19,10 @@ is not.
 | Key storage | Windows DPAPI; Android Keystore (AES-GCM wrap); never plaintext |
 | Sessions | Noise IK between paired devices; replay-protected envelopes |
 | Transfers | Text, links, files, folders; BLAKE3-verified; safe names; no overwrite |
-| Windows app | Pair a phone, drop files on the window, send text, activity feed |
-| Android app | Scan/paste/link pairing, Share target, “Send files…”, inbox |
+| Drag to send | Drag anything to the top of the screen on either device: a half-circle portal opens; drop to send |
+| Receiving | Text/links arrive as notifications with Copy; files ask first (Allow / Deny / Always allow), show progress if slow, then a “Received” notification |
+| Windows app | Portal-themed window, pairing, drop-to-send, activity feed, pop-up notifications |
+| Android app | Portal-themed app, scan/paste/link pairing, Share target, “Send files…”, gate overlay, inbox |
 | Relay | Optional; rotating mailbox IDs; sees only ciphertext |
 | Tests | 100+ Rust tests incl. two-node LAN and relay e2e; Kotlin JVM e2e |
 

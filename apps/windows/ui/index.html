@@ -40,9 +40,12 @@
           </div>
 
           <div class="dropzone" id="dropzone">
-            <div class="drop-icon" aria-hidden="true"></div>
-            <div><strong>Drop files or folders anywhere on this window</strong></div>
-            <div class="muted small">They are sent straight to your device over your local network, end-to-end encrypted.</div>
+            <div class="portal" id="portal" aria-hidden="true"><div class="core"></div></div>
+            <div class="copy">
+              <div><strong>Drop files or folders into the portal</strong></div>
+              <div class="muted small">Anywhere on this window works. Or drag anything to the top of your screen — a portal opens there too.</div>
+              <div class="muted small">Everything goes straight to your device, end-to-end encrypted.</div>
+            </div>
           </div>
 
           <form class="compose" id="compose">
@@ -61,6 +64,7 @@
     </div>
 
     <div class="overlay hidden" id="drop-overlay" aria-hidden="true">
+      <div class="portal busy"><div class="core"></div></div>
       <div class="overlay-card">Release to send to <span id="drop-target"></span></div>
     </div>
 
@@ -68,7 +72,7 @@
       <div class="dialog-body" id="pair-qr-view">
         <h2>Pair a phone</h2>
         <p>Open Portal on your phone, tap <strong>Scan pairing code</strong>, and point it at this code.</p>
-        <div class="qr" id="qr"></div>
+        <div class="qr-ring"><div class="qr" id="qr"></div></div>
         <p class="muted small">Expires in <span id="countdown">120</span>s. The code works once.</p>
         <details>
           <summary class="small">Can't scan? Copy the code instead</summary>

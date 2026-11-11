@@ -17,7 +17,17 @@ on an x86_64 API 37 emulator, including pairing with the Windows app. See
 - `ShareActivity.kt`, `SharedItem.kt`, `ContentUriSource.kt`: Share target
   for `SEND`/`SEND_MULTIPLE`; content URIs are streamed, never copied first.
 - `Downloads.kt`: publishes verified files to `Download/Portal` via MediaStore.
-- `DragProbeActivity.kt`, `DragProbeService.kt`: the Phase 0 overlay probe.
+- `PortalService.kt`: foreground service that keeps receiving in the
+  background and hosts the gate; notification channels.
+- `GateOverlay.kt`, `PortalGateView.kt`, `GateDrop.kt`: the drag gate — a
+  1 px overlay that opens into a half-circle portal when any app starts a
+  global drag. Works for links and text from apps that use global drags;
+  files depend on the source app granting read access to the drop.
+- `TransferNotifications.kt`, `RequestDialog.kt`: Allow / Deny / Always allow
+  for incoming files, delayed progress, and “Received” notifications.
+- `PortalTheme.kt`: the portal colours and the animated `PortalRing`.
+- `DragProbeActivity.kt`, `DragProbeService.kt`: the Phase 0 overlay probe,
+  plus a drag test source and a gate preview.
 
 QR scanning uses the Google Play services code scanner (no camera
 permission). Devices without Play services can paste the code.
