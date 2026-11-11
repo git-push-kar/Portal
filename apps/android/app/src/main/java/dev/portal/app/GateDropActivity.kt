@@ -35,7 +35,8 @@ class GateDropActivity : Activity() {
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         )
         gate = PortalGateView(this).apply {
-            mode = PortalGateView.Mode.Open
+            // Invisible until the dragged file reaches the top band.
+            mode = PortalGateView.Mode.Hidden
             label = "Drop to send to ${PortalCore.preferredPeer()?.name ?: "your device"}"
         }
         val root = FrameLayout(this)
@@ -61,6 +62,10 @@ class GateDropActivity : Activity() {
                 // follows the finger so it opens right where the item is.
                 gate.centerX = event.x
                 gate.mode = PortalGateView.Mode.Hover
+                return true
+            }
+            DragEvent.ACTION_DRAG_EXITED -> {
+                if (gate.mode == PortalGateView.Mode.Hover) gate.mode = PortalGateView.Mode.Hidden
                 return true
             }
             DragEvent.ACTION_DROP -> {

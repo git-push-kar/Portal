@@ -23,12 +23,11 @@ fn portal_follows_the_pointer_and_the_band_catches_drops() {
 }
 
 #[test]
-fn ghost_is_smaller_and_fainter() {
-    let (w, h) = (420, 200);
-    let ghost = render(w, h, 1.0, 0, 0.0, 210.0);
-    let open = render(w, h, 1.0, 1, 0.0, 210.0);
-    let sum = |p: &[u8]| p.chunks_exact(4).map(|c| c[3] as u64).sum::<u64>();
-    assert!(sum(&ghost) * 2 < sum(&open));
+fn armed_band_draws_nothing_visible() {
+    // A plain mouse drag (e.g. selecting text) only arms the band: every
+    // pixel stays at the invisible hit-test alpha, so no portal appears.
+    let px = render(1600, 200, 1.0, 0, 0.3, 800.0);
+    assert!(px.chunks_exact(4).all(|c| c == [0, 0, 0, BAND_ALPHA]));
 }
 
 #[test]

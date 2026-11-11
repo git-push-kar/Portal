@@ -82,9 +82,11 @@ class GateOverlay(private val context: Context) {
                     }
                     GateDrop.Kind.Text -> {}
                 }
+                // Arm the band invisibly. The portal appears only when the
+                // dragged item actually reaches the top of the screen.
                 setOpen(true)
                 gate.label = "Drop to send to ${PortalCore.preferredPeer()?.name ?: "your device"}"
-                gate.mode = PortalGateView.Mode.Open
+                gate.mode = PortalGateView.Mode.Hidden
                 return true
             }
             DragEvent.ACTION_DRAG_LOCATION -> {
@@ -100,7 +102,7 @@ class GateOverlay(private val context: Context) {
                 return true
             }
             DragEvent.ACTION_DRAG_EXITED -> {
-                if (gate.mode == PortalGateView.Mode.Hover) gate.mode = PortalGateView.Mode.Open
+                if (gate.mode == PortalGateView.Mode.Hover) gate.mode = PortalGateView.Mode.Hidden
                 return true
             }
             DragEvent.ACTION_DROP -> {

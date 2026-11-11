@@ -140,8 +140,10 @@ pub fn start(on_drop: OnDrop) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Hidden,
-    /// A drag is happening somewhere; the portal hints at itself.
-    Ghost,
+    /// A mouse drag is happening somewhere. The band is invisible and only
+    /// waits: nothing is shown unless real drag-and-drop data reaches it,
+    /// so selecting text never opens the portal.
+    Armed,
     /// A drag with something Portal can send is over the portal.
     Open,
     Sent,
@@ -335,7 +337,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_gate(|g| {
                 if g.mode == Mode::Hidden {
                     place(g);
-                    set_mode(g, Mode::Ghost);
+                    set_mode(g, Mode::Armed);
                 }
             });
             LRESULT(0)
@@ -360,8 +362,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 {
                 TIMER_ANIMATE => {
                     with_gate(|g| {
-                        g.phase = (g.phase + 0.065) % 1.0;
-                        paint(g);
+                        if g.mode != Mode::Armed {
+                            g.phase = (g.phase + 0.065) % 1.0;
+                            paint(g);
+                        }
                     });
                 }
                 TIMER_CLOSE => {
@@ -441,8 +445,15 @@ pub fn render(
     phase: f32,
     center_x: f32,
 ) -> Vec<u8> {
+    let mut out = vec![0u8; (width * height * 4) as usize];
+    for px in out.chunks_exact_mut(4) {
+        px[3] = BAND_ALPHA;
+    }
+    if mode_index == 0 {
+        // Armed: invisible band only.
+        return out;
+    }
     let (core, edge, accent, size, opacity) = match mode_index {
-        0 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 0.55, 0.55), // ghost
         1 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 1.0, 1.0),   // open
         2 => (hex(0x0B2A3A), hex(0x5CF2FF), hex(0xFFFFFF), 1.12, 1.0),  // sent
         _ => (hex(0x2A0610), hex(0xFF4D6D), hex(0xFFB3C1), 1.0, 1.0),   // failed
@@ -453,10 +464,6 @@ pub fn render(
     // Keep the whole portal on screen.
     let cx = center_x.clamp(r + glow, (width as f32 - r - glow).max(r + glow));
     let spin = phase * std::f32::consts::TAU;
-    let mut out = vec![0u8; (width * height * 4) as usize];
-    for px in out.chunks_exact_mut(4) {
-        px[3] = BAND_ALPHA;
-    }
     let reach = r + glow + 1.0;
     let x0 = ((cx - reach).floor() as i32).max(0);
     let x1 = ((cx + reach).ceil() as i32).min(width);
@@ -524,7 +531,7 @@ unsafe fn paint(g: &mut Gate) {
         return;
     }
     let mode_index = match g.mode {
-        Mode::Ghost => 0,
+        Mode::Armed => 0,
         Mode::Open => 1,
         Mode::Sent => 2,
         _ => 3,
@@ -776,7 +783,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         unsafe {
             with_gate(|g| {
                 if g.mode == Mode::Open {
-                    set_mode(g, Mode::Ghost)
+                    set_mode(g, Mode::Armed)
                 }
             });
         }
