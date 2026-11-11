@@ -3,12 +3,13 @@ name = "portal-desktop"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Portal Windows shell (Phase 0 scaffold)"
+description = "Portal for Windows"
 publish = false
 
 [lib]
 name = "portal_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: a cdylib exceeds the GNU linker's 65535-export limit in debug.
+crate-type = ["rlib"]
 
 [[bin]]
 name = "portal-desktop"
@@ -22,3 +23,4 @@ tauri = { version = "2", features = [] }
 portal-core = { path = "../../../crates/portal-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }

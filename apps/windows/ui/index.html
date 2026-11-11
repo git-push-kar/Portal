@@ -4,42 +4,97 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Portal</title>
-    <style>
-      :root {
-        color-scheme: light dark;
-        font-family: system-ui, sans-serif;
-      }
-      body {
-        margin: 0;
-        display: grid;
-        min-height: 100vh;
-        place-items: center;
-        background: #f4f6f8;
-        color: #17202a;
-      }
-      main {
-        max-width: 38rem;
-        padding: 2rem;
-      }
-      h1 {
-        margin-bottom: 0.5rem;
-      }
-      code {
-        background: #e5e9ee;
-        padding: 0.1rem 0.3rem;
-        border-radius: 0.25rem;
-      }
-    </style>
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <main>
-      <h1>Portal</h1>
-      <p>Phase 0 shell. The pairing, transfer, and tray UI are not implemented.</p>
-      <p>
-        Verified drag-and-drop work currently lives in
-        <code>spikes/windows-drag</code>. Native OLE integration in Tauri is a
-        later-phase task.
-      </p>
-    </main>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true"></span>
+          <div>
+            <div class="device-name" id="device-name">Portal</div>
+            <div class="mono muted small" id="fingerprint" title="This device's fingerprint"></div>
+          </div>
+        </div>
+
+        <button class="primary wide" id="pair-button">Pair a phone</button>
+
+        <h2>Devices</h2>
+        <ul class="devices" id="devices"></ul>
+        <p class="muted small" id="no-devices">No paired devices yet.</p>
+
+        <div class="sidebar-footer">
+          <button class="link" id="open-downloads">Open received files</button>
+          <div class="muted small" id="listen-info"></div>
+        </div>
+      </aside>
+
+      <main>
+        <section class="send" id="send-section">
+          <div class="send-header">
+            <h1>Send</h1>
+            <label class="target">
+              to
+              <select id="target"></select>
+            </label>
+          </div>
+
+          <div class="dropzone" id="dropzone">
+            <div class="drop-icon" aria-hidden="true"></div>
+            <div><strong>Drop files or folders anywhere on this window</strong></div>
+            <div class="muted small">They are sent straight to your device over your local network, end-to-end encrypted.</div>
+          </div>
+
+          <form class="compose" id="compose">
+            <textarea id="text" rows="2" placeholder="Type or paste text or a link…" maxlength="49152"></textarea>
+            <button class="primary" type="submit" id="send-text">Send</button>
+          </form>
+          <div class="muted small" id="send-status" role="status"></div>
+        </section>
+
+        <section class="activity">
+          <h2>Activity</h2>
+          <ul id="feed" class="feed"></ul>
+          <p class="muted small" id="feed-empty">Nothing yet. Received text, links, and files appear here.</p>
+        </section>
+      </main>
+    </div>
+
+    <div class="overlay hidden" id="drop-overlay" aria-hidden="true">
+      <div class="overlay-card">Release to send to <span id="drop-target"></span></div>
+    </div>
+
+    <dialog id="pair-dialog">
+      <div class="dialog-body" id="pair-qr-view">
+        <h2>Pair a phone</h2>
+        <p>Open Portal on your phone, tap <strong>Scan pairing code</strong>, and point it at this code.</p>
+        <div class="qr" id="qr"></div>
+        <p class="muted small">Expires in <span id="countdown">120</span>s. The code works once.</p>
+        <details>
+          <summary class="small">Can't scan? Copy the code instead</summary>
+          <textarea class="mono small" id="qr-text" rows="3" readonly></textarea>
+        </details>
+        <div class="actions"><button id="pair-cancel">Cancel</button></div>
+      </div>
+
+      <div class="dialog-body hidden" id="pair-code-view">
+        <h2>Check the code</h2>
+        <p>Does your phone show this code?</p>
+        <div class="sas mono" id="sas"></div>
+        <p class="muted small">Only confirm if both screens match exactly. A mismatch means someone else may be on the line.</p>
+        <div class="actions">
+          <button id="sas-no">No</button>
+          <button class="primary" id="sas-yes">They match</button>
+        </div>
+      </div>
+
+      <div class="dialog-body hidden" id="pair-result-view">
+        <h2 id="pair-result-title"></h2>
+        <p id="pair-result-text"></p>
+        <div class="actions"><button class="primary" id="pair-done">OK</button></div>
+      </div>
+    </dialog>
+
+    <script src="app.js"></script>
   </body>
 </html>

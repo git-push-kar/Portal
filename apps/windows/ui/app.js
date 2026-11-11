@@ -1,0 +1,312 @@
+// Portal for Windows UI. All peer-supplied strings are inserted with
+// textContent; only the locally generated QR SVG is inserted as markup.
+"use strict";
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (id) => document.getElementById(id);
+const state = { peers: [], target: null, pairingId: null, countdown: null, transfers: new Map() };
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const child of children) {
+    if (child == null) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  return `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+function time() {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// ---------------------------------------------------------------- status
+
+async function refresh() {
+  const s = await invoke("status");
+  $("device-name").textContent = s.name;
+  $("fingerprint").textContent = s.fingerprint;
+  $("listen-info").textContent = `Listening on port ${s.port}`;
+  state.peers = s.peers;
+  renderPeers();
+}
+
+function renderPeers() {
+  const list = $("devices");
+  list.replaceChildren();
+  for (const peer of state.peers) {
+    list.append(
+      el("li", {},
+        el("div", {},
+          el("div", { class: "name" }, peer.name),
+          el("div", { class: "mono muted small" }, peer.fingerprint)),
+        el("button", { class: "small", title: "Remove this device", onclick: () => forget(peer) }, "Forget")));
+  }
+  $("no-devices").classList.toggle("hidden", state.peers.length > 0);
+
+  const select = $("target");
+  select.replaceChildren(...state.peers.map((p) => el("option", { value: p.id }, p.name)));
+  if (!state.peers.some((p) => p.id === state.target)) state.target = state.peers[0]?.id ?? null;
+  if (state.target) select.value = state.target;
+
+  const ready = state.peers.length > 0;
+  $("send-text").disabled = !ready;
+  $("target").disabled = !ready;
+  $("dropzone").classList.toggle("disabled", !ready);
+  if (!ready) setStatus("Pair a phone to start sending.");
+  else if ($("send-status").dataset.kind === "hint") setStatus("");
+}
+
+function setStatus(text, kind = "hint") {
+  $("send-status").textContent = text;
+  $("send-status").dataset.kind = kind;
+}
+
+async function forget(peer) {
+  if (!confirm(`Forget ${peer.name}? It will need to pair again.`)) return;
+  await invoke("forget_peer", { peer: peer.id });
+  await refresh();
+}
+
+function peerName(id) {
+  return state.peers.find((p) => p.id === id)?.name ?? "device";
+}
+
+// ---------------------------------------------------------------- pairing
+
+const dialog = $("pair-dialog");
+
+function showPairView(view) {
+  for (const id of ["pair-qr-view", "pair-code-view", "pair-result-view"]) {
+    $(id).classList.toggle("hidden", id !== view);
+  }
+}
+
+async function startPairing() {
+  try {
+    const offer = await invoke("create_offer");
+    $("qr").innerHTML = offer.svg; // generated locally by the qrcode crate
+    $("qr-text").value = offer.text;
+    showPairView("pair-qr-view");
+    dialog.showModal();
+    clearInterval(state.countdown);
+    const tick = () => {
+      const left = Math.max(0, offer.expires - Math.floor(Date.now() / 1000));
+      $("countdown").textContent = left;
+      if (left === 0) {
+        clearInterval(state.countdown);
+        if (state.pairingId == null && dialog.open) startPairing();
+      }
+    };
+    tick();
+    state.countdown = setInterval(tick, 1000);
+  } catch (e) {
+    alert(`Could not create a pairing code: ${e}`);
+  }
+}
+
+function endPairing() {
+  clearInterval(state.countdown);
+  state.pairingId = null;
+  invoke("cancel_offer");
+  if (dialog.open) dialog.close();
+}
+
+$("pair-button").addEventListener("click", startPairing);
+$("pair-cancel").addEventListener("click", endPairing);
+$("pair-done").addEventListener("click", endPairing);
+dialog.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  if (state.pairingId != null) invoke("confirm_pairing", { pairingId: state.pairingId, accept: false });
+  endPairing();
+});
+
+$("sas-yes").addEventListener("click", () => {
+  invoke("confirm_pairing", { pairingId: state.pairingId, accept: true });
+  $("sas-yes").disabled = $("sas-no").disabled = true;
+  $("sas").after(Object.assign(el("p", { class: "muted small", id: "sas-wait" }), { textContent: "Waiting for your phone…" }));
+});
+$("sas-no").addEventListener("click", () => {
+  invoke("confirm_pairing", { pairingId: state.pairingId, accept: false });
+});
+
+function onPairingCode(ev) {
+  state.pairingId = ev.pairingId;
+  clearInterval(state.countdown);
+  $("sas").textContent = `${ev.sas.slice(0, 3)} ${ev.sas.slice(3)}`;
+  $("sas-yes").disabled = $("sas-no").disabled = false;
+  $("sas-wait")?.remove();
+  showPairView("pair-code-view");
+  if (!dialog.open) dialog.showModal();
+  window.focus();
+}
+
+function onPairingResult(ok, text) {
+  state.pairingId = null;
+  $("sas-wait")?.remove();
+  $("pair-result-title").textContent = ok ? "Paired" : "Pairing failed";
+  $("pair-result-text").textContent = text;
+  showPairView("pair-result-view");
+  if (!dialog.open) dialog.showModal();
+}
+
+// ---------------------------------------------------------------- sending
+
+$("target").addEventListener("change", (e) => { state.target = e.target.value; });
+
+$("compose").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("text").value;
+  if (!text.trim() || !state.target) return;
+  $("send-text").disabled = true;
+  setStatus("Sending…", "info");
+  try {
+    await invoke("send_text", { peer: state.target, text });
+    $("text").value = "";
+    setStatus(`Sent to ${peerName(state.target)}.`, "info");
+  } catch (err) {
+    setStatus(`Could not send: ${err}`, "error");
+  } finally {
+    $("send-text").disabled = state.peers.length === 0;
+  }
+});
+
+$("text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("compose").requestSubmit();
+});
+
+async function sendPaths(paths) {
+  if (!state.target) {
+    setStatus("Pair a phone before dropping files.", "error");
+    return;
+  }
+  try {
+    await invoke("send_paths", { peer: state.target, paths });
+  } catch (err) {
+    setStatus(`Could not send: ${err}`, "error");
+  }
+}
+
+// ---------------------------------------------------------------- activity feed
+
+function addFeed(item) {
+  $("feed").prepend(item);
+  $("feed-empty").classList.add("hidden");
+  while ($("feed").children.length > 100) $("feed").lastChild.remove();
+}
+
+function meta(left) {
+  return el("div", { class: "meta" }, el("span", {}, left), el("span", {}, time()));
+}
+
+function onText(ev) {
+  addFeed(el("li", {},
+    meta(`Text from ${ev.peer.name}`),
+    el("div", { class: "body" }, ev.text),
+    el("div", { class: "row" },
+      el("button", { class: "small", onclick: () => navigator.clipboard.writeText(ev.text) }, "Copy"))));
+}
+
+function onUrl(ev) {
+  addFeed(el("li", {},
+    meta(`Link from ${ev.peer.name}`),
+    el("div", { class: "body mono small" }, ev.url),
+    el("div", { class: "row" },
+      el("button", { class: "small primary", onclick: () => invoke("open_url", { url: ev.url }) }, "Open in browser"),
+      el("button", { class: "small", onclick: () => navigator.clipboard.writeText(ev.url) }, "Copy"))));
+}
+
+function onTransferStarted(ev) {
+  const bar = el("progress", { max: "1", value: "0" });
+  const label = el("span", { class: "small muted" }, `0 of ${formatBytes(ev.total)}`);
+  const item = el("li", {},
+    meta(`${ev.incoming ? "Receiving" : "Sending"} ${ev.items} item(s) ${ev.incoming ? "from" : "to"} ${ev.peer.name}`),
+    bar, label);
+  state.transfers.set(ev.transferId, { item, bar, label, total: ev.total });
+  addFeed(item);
+}
+
+function onProgress(ev) {
+  const t = state.transfers.get(ev.transferId);
+  if (!t) return;
+  t.bar.max = Math.max(ev.total, 1);
+  t.bar.value = ev.done;
+  t.label.textContent = `${formatBytes(ev.done)} of ${formatBytes(ev.total)}`;
+}
+
+function onTransferCompleted(ev) {
+  const t = state.transfers.get(ev.transferId);
+  if (!t) return;
+  t.bar.remove();
+  if (!ev.incoming) {
+    t.label.replaceWith(el("span", { class: "small ok" }, `Sent ${formatBytes(t.total)}`));
+    return;
+  }
+  const files = el("div", {});
+  for (const f of ev.items) {
+    files.append(el("div", { class: "file" },
+      el("div", {},
+        el("div", {}, f.name),
+        el("div", { class: "small muted" }, formatBytes(f.size)),
+        f.risky ? el("div", { class: "warn" }, "Potentially unsafe file type. Portal will not open it.") : null),
+      el("button", { class: "small", onclick: () => invoke("reveal", { path: f.path }) }, "Show in folder")));
+  }
+  t.label.replaceWith(files);
+}
+
+function onTransferFailed(ev) {
+  const t = state.transfers.get(ev.transferId);
+  if (!t) {
+    addFeed(el("li", {}, meta("Transfer failed"), el("div", { class: "fail" }, ev.reason)));
+    return;
+  }
+  t.bar.remove();
+  t.label.replaceWith(el("span", { class: "small fail" }, `Failed: ${ev.reason}`));
+}
+
+// ---------------------------------------------------------------- events
+
+listen("portal", async ({ payload: ev }) => {
+  switch (ev.type) {
+    case "pairingCode": return onPairingCode(ev);
+    case "paired":
+      await refresh();
+      return onPairingResult(true, `Paired with ${ev.peer.name}. You can now drop files here to send them.`);
+    case "pairingFailed": return onPairingResult(false, ev.reason);
+    case "text": return onText(ev);
+    case "url": return onUrl(ev);
+    case "transferStarted": return onTransferStarted(ev);
+    case "progress": return onProgress(ev);
+    case "transferCompleted": return onTransferCompleted(ev);
+    case "transferFailed": return onTransferFailed(ev);
+  }
+});
+
+listen("portal-drag", ({ payload: ev }) => {
+  const overlay = $("drop-overlay");
+  if (ev.type === "enter") {
+    $("drop-target").textContent = state.target ? peerName(state.target) : "— pair a phone first";
+    overlay.classList.remove("hidden");
+  } else {
+    overlay.classList.add("hidden");
+  }
+  if (ev.type === "drop" && ev.paths.length) sendPaths(ev.paths);
+});
+
+$("open-downloads").addEventListener("click", () => invoke("open_downloads"));
+
+refresh().catch((e) => setStatus(`Portal could not start: ${e}`, "error"));
