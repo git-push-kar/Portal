@@ -6,7 +6,8 @@
 //! - Files dropped on the window arrive through Tauri's native OLE drop target
 //!   (WindowEvent::DragDrop) and are sent to the chosen paired device.
 
-mod gate;
+#[doc(hidden)]
+pub mod gate;
 mod toast;
 mod tray;
 

@@ -90,13 +90,26 @@ class PortalGateView(context: Context) : View(context) {
         }
     }
 
+    /** Horizontal centre of the portal; follows the finger while dragging. */
+    var centerX: Float = Float.NaN
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private fun cx(): Float {
+        val r = radius()
+        if (centerX.isNaN() || width == 0) return width / 2f
+        return centerX.coerceIn(r, (width - r).coerceAtLeast(r))
+    }
+
     /** True if (x, y) is inside the portal mouth. */
     fun contains(x: Float, y: Float): Boolean =
-        hypot(x - width / 2f, y) <= radius() * 1.15f
+        hypot(x - cx(), y) <= radius() * 1.15f
 
     override fun onDraw(canvas: Canvas) {
         if (mode == Mode.Hidden) return
-        val cx = width / 2f
+        val cx = cx()
         val r = radius()
         val (core, edge, accent) = when (mode) {
             Mode.Failed -> Triple(0xFF2A0610.toInt(), 0xFFFF4D6D.toInt(), 0xFFFFB3C1.toInt())

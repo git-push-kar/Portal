@@ -88,7 +88,15 @@ class GateOverlay(private val context: Context) {
                 return true
             }
             DragEvent.ACTION_DRAG_LOCATION -> {
-                gate.mode = if (gate.contains(event.x, event.y)) PortalGateView.Mode.Hover else PortalGateView.Mode.Open
+                // The whole band at the top is the drop zone; the portal
+                // follows the finger so it opens right where the item is.
+                gate.centerX = event.x
+                gate.mode = PortalGateView.Mode.Hover
+                return true
+            }
+            DragEvent.ACTION_DRAG_ENTERED -> {
+                gate.centerX = event.x
+                gate.mode = PortalGateView.Mode.Hover
                 return true
             }
             DragEvent.ACTION_DRAG_EXITED -> {
@@ -96,7 +104,7 @@ class GateOverlay(private val context: Context) {
                 return true
             }
             DragEvent.ACTION_DROP -> {
-                if (!gate.contains(event.x, event.y)) return false
+                gate.centerX = event.x
                 val items = GateDrop.extract(context, event)
                 if (items.isEmpty()) {
                     flash(PortalGateView.Mode.Failed, "Nothing Portal can send")

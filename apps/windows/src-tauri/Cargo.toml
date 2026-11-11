@@ -10,6 +10,8 @@ publish = false
 name = "portal_desktop_lib"
 # Desktop only: a cdylib exceeds the GNU linker's 65535-export limit in debug.
 crate-type = ["rlib"]
+# Unit tests live in tests/ so they get the app manifest (see build.rs).
+test = false
 
 [[bin]]
 name = "portal-desktop"

@@ -93,6 +93,12 @@ static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static DOWN_X: AtomicI32 = AtomicI32::new(0);
 static DOWN_Y: AtomicI32 = AtomicI32::new(0);
+/// Latest pointer x (screen coordinates) while dragging; the portal follows it.
+static CURSOR_X: AtomicI32 = AtomicI32::new(i32::MIN);
+/// Alpha of the band outside the portal: invisible, but non-zero so Windows
+/// delivers drags anywhere in the band to the gate instead of the app below
+/// (for example a browser's address bar).
+pub const BAND_ALPHA: u8 = 1;
 static LABEL: Mutex<String> = Mutex::new(String::new());
 
 /// Sets the "Drop to send to …" label (called when the target device changes).
@@ -210,6 +216,19 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
         .spawn(|| unsafe { hook_thread() })
         .map_err(|e| windows::core::Error::new(windows::core::HRESULT(-1), e.to_string()))?;
 
+    // Debug aid: PORTAL_GATE_PREVIEW=1 opens the gate under the pointer for a
+    // few seconds at startup (no drag needed).
+    if std::env::var_os("PORTAL_GATE_PREVIEW").is_some() {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        CURSOR_X.store(cursor.x, Ordering::Relaxed);
+        with_gate(|g| {
+            place(g);
+            set_mode(g, Mode::Open);
+        });
+        let _ = SetTimer(Some(hwnd), TIMER_CLOSE, 6000, None);
+    }
+
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
         let _ = TranslateMessage(&msg);
@@ -266,11 +285,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 DRAGGING.store(false, Ordering::Relaxed);
             }
             WM_MOUSEMOVE => {
+                if DRAGGING.load(Ordering::Relaxed) {
+                    CURSOR_X.store(info.pt.x, Ordering::Relaxed);
+                }
                 if BUTTON_DOWN.load(Ordering::Relaxed) && !DRAGGING.load(Ordering::Relaxed) {
                     let dx = (info.pt.x - DOWN_X.load(Ordering::Relaxed)).abs();
                     let dy = (info.pt.y - DOWN_Y.load(Ordering::Relaxed)).abs();
                     if dx > GetSystemMetrics(SM_CXDRAG) * 2 || dy > GetSystemMetrics(SM_CYDRAG) * 2 {
                         DRAGGING.store(true, Ordering::Relaxed);
+                        CURSOR_X.store(info.pt.x, Ordering::Relaxed);
                         trace!("drag gesture; window move: {}", moving_a_window());
                         if !moving_a_window() {
                             post_to_gate(WM_GATE_SHOW);
@@ -359,7 +382,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// Top-centre of the monitor under the cursor, sized for its DPI.
+/// A band across the top of the monitor under the cursor, sized for its DPI.
 unsafe fn place(g: &mut Gate) {
     let mut cursor = POINT::default();
     let _ = GetCursorPos(&mut cursor);
@@ -372,10 +395,10 @@ unsafe fn place(g: &mut Gate) {
     let (mut dx, mut dy) = (96u32, 96u32);
     let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     g.scale = dx as f32 / 96.0;
-    g.width = (420.0 * g.scale) as i32;
-    g.height = (200.0 * g.scale) as i32;
     let work = info.rcWork;
-    g.left = work.left + (work.right - work.left - g.width) / 2;
+    g.width = work.right - work.left;
+    g.height = (200.0 * g.scale) as i32;
+    g.left = work.left;
     g.top = work.top;
 }
 
@@ -410,7 +433,14 @@ fn hex(v: u32) -> Rgb {
 }
 
 /// Renders the portal into premultiplied BGRA. Pure function, also used in tests.
-pub(crate) fn render(width: i32, height: i32, scale: f32, mode_index: u8, phase: f32) -> Vec<u8> {
+pub fn render(
+    width: i32,
+    height: i32,
+    scale: f32,
+    mode_index: u8,
+    phase: f32,
+    center_x: f32,
+) -> Vec<u8> {
     let (core, edge, accent, size, opacity) = match mode_index {
         0 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 0.55, 0.55), // ghost
         1 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 1.0, 1.0),   // open
@@ -418,14 +448,22 @@ pub(crate) fn render(width: i32, height: i32, scale: f32, mode_index: u8, phase:
         _ => (hex(0x2A0610), hex(0xFF4D6D), hex(0xFFB3C1), 1.0, 1.0),   // failed
     };
     let pulse = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-    let cx = width as f32 / 2.0;
     let r = 150.0 * scale * size * (1.0 + 0.025 * pulse);
     let glow = 26.0 * scale;
+    // Keep the whole portal on screen.
+    let cx = center_x.clamp(r + glow, (width as f32 - r - glow).max(r + glow));
     let spin = phase * std::f32::consts::TAU;
     let mut out = vec![0u8; (width * height * 4) as usize];
+    for px in out.chunks_exact_mut(4) {
+        px[3] = BAND_ALPHA;
+    }
+    let reach = r + glow + 1.0;
+    let x0 = ((cx - reach).floor() as i32).max(0);
+    let x1 = ((cx + reach).ceil() as i32).min(width);
+    let y1 = (reach.ceil() as i32).min(height);
 
-    for y in 0..height {
-        for x in 0..width {
+    for y in 0..y1 {
+        for x in x0..x1 {
             let fx = x as f32 + 0.5 - cx;
             let fy = y as f32 + 0.5;
             let d = (fx * fx + fy * fy).sqrt();
@@ -468,6 +506,9 @@ pub(crate) fn render(width: i32, height: i32, scale: f32, mode_index: u8, phase:
             }
 
             let a = (alpha * opacity).clamp(0.0, 1.0);
+            if a * 255.0 < BAND_ALPHA as f32 {
+                continue;
+            }
             let i = ((y * width + x) * 4) as usize;
             out[i] = (color.2 * a * 255.0) as u8;
             out[i + 1] = (color.1 * a * 255.0) as u8;
@@ -488,7 +529,15 @@ unsafe fn paint(g: &mut Gate) {
         Mode::Sent => 2,
         _ => 3,
     };
-    let pixels = render(g.width, g.height, g.scale, mode_index, g.phase);
+    let pointer = CURSOR_X.load(Ordering::Relaxed);
+    let center = if pointer == i32::MIN {
+        g.width as f32 / 2.0
+    } else {
+        (pointer - g.left) as f32
+    };
+    let r = 150.0 * g.scale;
+    let center = center.clamp(r, (g.width as f32 - r).max(r));
+    let pixels = render(g.width, g.height, g.scale, mode_index, g.phase, center);
 
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(Some(screen));
@@ -544,10 +593,11 @@ unsafe fn paint(g: &mut Gate) {
         SetTextColor(mem, COLORREF(0x00FFFFFF));
         let mut text: Vec<u16> = label.encode_utf16().collect();
         let band = (60.0 * g.scale) as i32;
+        let half = 125.0 * g.scale;
         let mut rect = RECT {
-            left: (g.width as f32 * 0.18) as i32,
+            left: (center - half) as i32,
             top: (70.0 * g.scale) as i32,
-            right: (g.width as f32 * 0.82) as i32,
+            right: (center + half) as i32,
             bottom: (70.0 * g.scale) as i32 + band / 2,
         };
         DrawTextW(
@@ -560,7 +610,7 @@ unsafe fn paint(g: &mut Gate) {
         let _ = DeleteObject(HGDIOBJ(font.0));
         let view = std::slice::from_raw_parts_mut(bits as *mut u8, len);
         for (px, original) in view.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
-            if px[3] == 0 && original[3] != 0 {
+            if px[3] == 0 && original[3] > BAND_ALPHA {
                 px[3] = 255;
             }
         }
@@ -628,7 +678,7 @@ unsafe fn global_bytes(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
     bytes
 }
 
-fn utf16_string(bytes: &[u8]) -> String {
+pub fn utf16_string(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
@@ -698,9 +748,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
         &self,
         data: Ref<'_, IDataObject>,
         _keys: MODIFIERKEYS_FLAGS,
-        _pt: &POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        CURSOR_X.store(pt.x, Ordering::Relaxed);
         let ok = data.as_ref().is_some_and(|d| unsafe { offers_something(d) });
         unsafe {
             *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
@@ -712,7 +763,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        CURSOR_X.store(pt.x, Ordering::Relaxed);
         let open = with_gate(|g| g.mode == Mode::Open).unwrap_or(false);
         unsafe {
             *effect = if open { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
@@ -754,40 +806,5 @@ impl IDropTarget_Impl for DropTarget_Impl {
             None => report(Outcome::Failed),
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn portal_is_opaque_in_the_mouth_and_clear_in_the_corners() {
-        let (w, h) = (420, 200);
-        let px = render(w, h, 1.0, 1, 0.25);
-        let at = |x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
-        assert_eq!(at(w / 2, 5), 255, "centre of the mouth");
-        assert_eq!(at(2, h - 2), 0, "bottom-left corner is see-through");
-        assert_eq!(at(w - 2, h - 2), 0, "bottom-right corner is see-through");
-        // Premultiplied: no channel exceeds alpha.
-        for c in px.chunks_exact(4) {
-            assert!(c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]);
-        }
-    }
-
-    #[test]
-    fn ghost_is_smaller_and_fainter() {
-        let (w, h) = (420, 200);
-        let ghost = render(w, h, 1.0, 0, 0.0);
-        let open = render(w, h, 1.0, 1, 0.0);
-        let sum = |p: &[u8]| p.chunks_exact(4).map(|c| c[3] as u64).sum::<u64>();
-        assert!(sum(&ghost) * 2 < sum(&open));
-    }
-
-    #[test]
-    fn utf16_text_is_read_until_nul() {
-        let mut bytes: Vec<u8> = "https://a.b/c".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        bytes.extend([0, 0, 0x41, 0]);
-        assert_eq!(utf16_string(&bytes), "https://a.b/c");
     }
 }

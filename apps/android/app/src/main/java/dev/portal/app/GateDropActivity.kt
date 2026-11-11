@@ -45,6 +45,10 @@ class GateDropActivity : Activity() {
         )
         root.setOnDragListener { _, event -> onDrag(event) }
         setContentView(root)
+        // Only the band at the top is ours: drops anywhere else still reach
+        // the app underneath.
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (170 * resources.displayMetrics.density).toInt())
+        window.setGravity(android.view.Gravity.TOP)
         // If no drag reaches us (it ended before we appeared), go away.
         main.postDelayed({ if (!dropped) finishQuietly() }, 15_000)
     }
@@ -53,11 +57,14 @@ class GateDropActivity : Activity() {
         when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> return GateDrop.kind(event.clipDescription) == GateDrop.Kind.Files
             DragEvent.ACTION_DRAG_LOCATION -> {
-                gate.mode = if (gate.contains(event.x, event.y)) PortalGateView.Mode.Hover else PortalGateView.Mode.Open
+                // The whole band at the top is the drop zone; the portal
+                // follows the finger so it opens right where the item is.
+                gate.centerX = event.x
+                gate.mode = PortalGateView.Mode.Hover
                 return true
             }
             DragEvent.ACTION_DROP -> {
-                if (!gate.contains(event.x, event.y)) return false
+                gate.centerX = event.x
                 dropped = true
                 val permissions = requestDragAndDropPermissions(event)
                 gate.label = "Opening…"
