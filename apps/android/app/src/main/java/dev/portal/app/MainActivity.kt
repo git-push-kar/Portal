@@ -63,13 +63,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private val gateEnabled = mutableStateOf(false)
+    private val notificationsOn = mutableStateOf(true)
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { PortalService.start(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PortalCore.start(this)
+        // Starting the node unwraps keys and binds a socket: keep it off the UI thread.
+        PortalCore.startAsync(this)
         readPairLink(intent)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -91,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         gateEnabled.value = Settings.canDrawOverlays(this)
+        notificationsOn.value = Notifications.enabled(this)
         // Re-attach the gate if the overlay permission was just granted.
         if (gateEnabled.value) PortalService.start(this)
     }
@@ -184,6 +187,18 @@ class MainActivity : ComponentActivity() {
                         "Or use Share → “Send with Portal” from any app.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+
+            if (!notificationsOn.value) {
+                Section("Notifications are off") {
+                    Text("Text, links, and file requests from your computer appear as notifications. Turn them on so you see them.")
+                    Button(onClick = {
+                        startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                        )
+                    }) { Text("Turn on notifications") }
                 }
             }
 

@@ -33,7 +33,7 @@ class PortalService : Service() {
             serviceNotification(),
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
-        PortalCore.start(this)
+        PortalCore.startAsync(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -134,14 +134,35 @@ object Notifications {
         post(context, id, builder.build())
     }
 
-    fun post(context: Context, id: Int, notification: Notification) {
+    /** True if Portal's notifications can actually appear. */
+    fun enabled(context: Context, channel: String = CHANNEL_RECEIVED): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
+            return false
+        }
+        return nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /**
+     * Posts a notification. If notifications are blocked, the same title and
+     * text appear as a toast instead, so nothing arrives silently.
+     */
+    fun post(context: Context, id: Int, notification: Notification) {
+        val channel = notification.channelId ?: CHANNEL_RECEIVED
+        if (enabled(context, channel)) {
+            context.getSystemService(NotificationManager::class.java).notify(id, notification)
             return
         }
-        context.getSystemService(NotificationManager::class.java).notify(id, notification)
+        if (channel == CHANNEL_PROGRESS || channel == CHANNEL_SERVICE) return
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE) ?: "Portal"
+        val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(context, "$title\n$text", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     fun ensureChannels(context: Context) {

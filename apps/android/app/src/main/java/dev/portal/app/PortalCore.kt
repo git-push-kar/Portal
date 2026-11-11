@@ -100,6 +100,7 @@ object PortalCore {
                 Listener,
             )
             node = started
+            GateDrop.cleanOutgoing(appContext)
             _state.update {
                 it.copy(
                     ready = true,
@@ -117,6 +118,13 @@ object PortalCore {
     }
 
     fun node(): PortalNode? = node
+
+    /** [start] on a background thread; state updates arrive through [state]. */
+    fun startAsync(context: Context) {
+        val app = context.applicationContext
+        if (node != null) return
+        Thread({ start(app) }, "portal-start").start()
+    }
 
     private const val KEY_RELAY = "relay"
 
@@ -200,8 +208,12 @@ object PortalCore {
             }
         }
         val files = items.filterIsInstance<SharedItem.Content>()
-        if (files.isNotEmpty()) {
-            n.sendItems(peer.deviceIdHex, files.map { ContentUriSource(context.contentResolver, it) })
+        // Dropped files were copied into app storage: send them as paths.
+        val copies = files.filter { it.uri.scheme == "file" }.mapNotNull { it.uri.path }
+        if (copies.isNotEmpty()) n.sendPaths(peer.deviceIdHex, copies)
+        val streams = files.filter { it.uri.scheme == "content" }
+        if (streams.isNotEmpty()) {
+            n.sendItems(peer.deviceIdHex, streams.map { ContentUriSource(context.contentResolver, it) })
         }
     }
 

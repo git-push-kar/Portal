@@ -56,6 +56,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Transparent drop target for files dragged into the gate. -->
+        <activity
+            android:name=".GateDropActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="dev.portal.app.gate"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".DragProbeActivity"
             android:exported="false"
@@ -65,6 +75,16 @@
             android:name=".PortalService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.portal.app.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <receiver
             android:name=".CopyReceiver"

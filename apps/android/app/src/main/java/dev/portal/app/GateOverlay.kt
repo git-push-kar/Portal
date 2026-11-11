@@ -1,6 +1,5 @@
 package dev.portal.app
 
-import android.content.ClipDescription
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -68,19 +67,21 @@ class GateOverlay(private val context: Context) {
         runCatching { wm.updateViewLayout(root, params) }
     }
 
-    private fun accepts(description: ClipDescription?): Boolean {
-        if (description == null) return false
-        return (0 until description.mimeTypeCount).any {
-            val type = description.getMimeType(it)
-            type.startsWith("text/") || type == ClipDescription.MIMETYPE_TEXT_URILIST ||
-                type.startsWith("image/") || type.startsWith("video/") || type.startsWith("application/")
-        }
-    }
-
     private fun onDrag(event: DragEvent): Boolean {
         when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> {
-                if (PortalCore.state.value.peers.isEmpty() || !accepts(event.clipDescription)) return false
+                if (PortalCore.state.value.peers.isEmpty()) return false
+                when (GateDrop.kind(event.clipDescription)) {
+                    // App icons and shortcuts: nothing to send.
+                    GateDrop.Kind.Unsupported -> return false
+                    // Files need the drag's read grant, which only an
+                    // Activity can take; it shows its own portal.
+                    GateDrop.Kind.Files -> {
+                        GateDropActivity.open(context)
+                        return false
+                    }
+                    GateDrop.Kind.Text -> {}
+                }
                 setOpen(true)
                 gate.label = "Drop to send to ${PortalCore.preferredPeer()?.name ?: "your device"}"
                 gate.mode = PortalGateView.Mode.Open

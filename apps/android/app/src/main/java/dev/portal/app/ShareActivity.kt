@@ -51,7 +51,7 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         items.value = ShareIntentParser.parse(intent, contentResolver)
-        PortalCore.start(this)
+        PortalCore.startAsync(this)
 
         setContent {
             PortalTheme {

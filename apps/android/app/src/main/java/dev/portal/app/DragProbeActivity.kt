@@ -106,6 +106,27 @@ class DragProbeActivity : ComponentActivity() {
                             },
                         )
 
+                        DragSource("drag test file", "Drag a test file (report.pdf)") { v ->
+                            val dir = java.io.File(cacheDir, "drag").apply { mkdirs() }
+                            val file = java.io.File(dir, "report.pdf").apply {
+                                writeBytes("%PDF-1.4\n% Portal drag test\n".toByteArray() + ByteArray(20_000) { (it % 251).toByte() })
+                            }
+                            val uri = androidx.core.content.FileProvider.getUriForFile(this@DragProbeActivity, "dev.portal.app.files", file)
+                            val clip = android.content.ClipData(
+                                "report.pdf", arrayOf("application/pdf"), android.content.ClipData.Item(uri),
+                            )
+                            v.startDragAndDrop(
+                                clip, android.view.View.DragShadowBuilder(v), null,
+                                android.view.View.DRAG_FLAG_GLOBAL or android.view.View.DRAG_FLAG_GLOBAL_URI_READ,
+                            )
+                        }
+                        DragSource("drag test shortcut", "Drag an app shortcut (must be ignored)") { v ->
+                            val clip = android.content.ClipData.newIntent(
+                                "shortcut", Intent(Intent.ACTION_MAIN).setClassName("dev.portal.app", "dev.portal.app.MainActivity"),
+                            )
+                            v.startDragAndDrop(clip, android.view.View.DragShadowBuilder(v), null, android.view.View.DRAG_FLAG_GLOBAL)
+                        }
+
                         HorizontalDivider()
 
                         Text("Manual test", style = MaterialTheme.typography.titleMedium)
@@ -147,3 +168,19 @@ class DragProbeActivity : ComponentActivity() {
 }
 
 private const val TEST_LINK = "https://example.com/through-the-portal"
+
+@androidx.compose.runtime.Composable
+private fun DragSource(description: String, label: String, start: (android.view.View) -> Boolean) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx ->
+            android.widget.TextView(ctx).apply {
+                text = label
+                textSize = 16f
+                setPadding(32, 28, 32, 28)
+                setBackgroundColor(0x224DE8FF)
+                contentDescription = description
+                setOnLongClickListener { start(it) }
+            }
+        },
+    )
+}
