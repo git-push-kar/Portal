@@ -1,119 +1,280 @@
 package dev.portal.app
 
-import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
+import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 class MainActivity : ComponentActivity() {
-    private val overlayGranted = mutableStateOf(false)
-    private val serviceRunning = mutableStateOf(false)
-
-    private val notificationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {
-        startProbeInternal()
-    }
+    private val pasted = mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        overlayGranted.value = Settings.canDrawOverlays(this)
-
+        PortalCore.start(this)
+        readPairLink(intent)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    val state by PortalCore.state.collectAsState()
+                    Home(state)
+                    PairingDialog(state.pairing)
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readPairLink(intent)
+    }
+
+    /** Pre-fills the code from a portal://pair link; never pairs on its own. */
+    private fun readPairLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (intent.action == Intent.ACTION_VIEW && data.scheme == "portal" && data.host == "pair") {
+            pasted.value = data.toString()
+        }
+    }
+
+    private fun scan() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { code -> code.rawValue?.let(PortalCore::beginPairing) }
+    }
+
+    @Composable
+    private fun Home(state: PortalState) {
+        var code by pasted
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Portal", style = MaterialTheme.typography.headlineMedium)
+            if (!state.ready) {
+                Text("Portal could not start: ${state.error ?: "starting…"}")
+                return@Column
+            }
+            Text(
+                "${state.deviceName} · ${state.fingerprint}",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+
+            Section("Pair with a computer") {
+                Text("Open Portal on your computer, choose “Pair a phone”, and scan the code.")
+                Button(onClick = { scan() }) { Text("Scan pairing code") }
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text("…or paste the code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "pairing code input" },
+                )
+                OutlinedButton(enabled = code.isNotBlank(), onClick = {
+                    PortalCore.beginPairing(code)
+                    code = ""
+                }) { Text("Pair") }
+            }
+
+            Section("Paired devices") {
+                if (state.peers.isEmpty()) Text("None yet.")
+                state.peers.forEach { peer ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Portal drag probe", style = MaterialTheme.typography.headlineSmall)
-                        Text("Phase 0 experiment. The overlay logs drag metadata only. It does not read file contents.")
-                        Text("Overlay permission: ${if (overlayGranted.value) "granted" else "not granted"}")
-                        Text("Service: ${if (serviceRunning.value) "running" else "stopped"}")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(peer.name)
+                            Text(peer.fingerprint, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                        TextButton(onClick = { PortalCore.forget(peer) }) { Text("Forget") }
+                    }
+                }
+                if (state.peers.isNotEmpty()) {
+                    Text(
+                        "To send, use Share → “Send with Portal” from any app.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
 
-                        Button(onClick = {
-                            if (!Settings.canDrawOverlays(this@MainActivity)) {
-                                startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:$packageName")
+            if (state.transfers.isNotEmpty()) {
+                Section("Transfers") {
+                    state.transfers.values.sortedByDescending { it.id }.take(10).forEach { t ->
+                        val direction = if (t.incoming) "from" else "to"
+                        Text("${t.items} item(s) $direction ${t.peer} — ${t.state}")
+                        if (t.total > 0u) {
+                            LinearProgressIndicator(
+                                progress = { (t.done.toDouble() / t.total.toDouble()).toFloat() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Section("Received") {
+                if (state.inbox.isEmpty()) Text("Nothing yet.")
+                state.inbox.forEach { InboxRow(it) }
+            }
+
+            HorizontalDivider()
+            TextButton(onClick = { startActivity(Intent(this@MainActivity, DragProbeActivity::class.java)) }) {
+                Text("Experimental: drag overlay probe")
+            }
+        }
+    }
+
+    @Composable
+    private fun InboxRow(item: InboxItem) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("From ${item.from}", style = MaterialTheme.typography.labelMedium)
+                when (item) {
+                    is InboxItem.Text -> {
+                        Text(item.text, maxLines = 6)
+                        Row {
+                            TextButton(onClick = { copy(item.text) }) { Text("Copy") }
+                            TextButton(onClick = { PortalCore.dismissInbox(item) }) { Text("Dismiss") }
+                        }
+                    }
+                    is InboxItem.Link -> {
+                        Text(item.url, maxLines = 3)
+                        Row {
+                            // Opening is always an explicit user action.
+                            TextButton(onClick = { open(Uri.parse(item.url), null) }) { Text("Open") }
+                            TextButton(onClick = { copy(item.url) }) { Text("Copy") }
+                            TextButton(onClick = { PortalCore.dismissInbox(item) }) { Text("Dismiss") }
+                        }
+                    }
+                    is InboxItem.Files -> {
+                        item.files.forEach { f ->
+                            val size = Formatter.formatShortFileSize(this@MainActivity, f.size.toLong())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(f.name)
+                                    Text(
+                                        if (f.risky) "$size · potentially unsafe, not opened" else "$size · Downloads/Portal",
+                                        style = MaterialTheme.typography.bodySmall,
                                     )
-                                )
-                            } else {
-                                startProbe()
+                                }
+                                if (f.uri != null && !f.risky) {
+                                    TextButton(onClick = { open(f.uri, contentResolver.getType(f.uri)) }) { Text("Open") }
+                                }
                             }
-                        }) {
-                            Text("Grant permission or start probe")
                         }
-
-                        OutlinedButton(onClick = {
-                            stopService(Intent(this@MainActivity, DragProbeService::class.java))
-                            serviceRunning.value = false
-                        }) {
-                            Text("Stop probe")
-                        }
-
-                        HorizontalDivider()
-
-                        Text("Manual test", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Start the probe, open Files or Photos, long-press an item, drag it to the right edge, " +
-                                "and drop it on the probe strip. Record whether the drag starts and whether a drop arrives."
-                        )
-                        Text(
-                            "A drop is only expected when the source app starts a global drag. " +
-                                "The Share sheet remains the required fallback."
-                        )
+                        TextButton(onClick = { PortalCore.dismissInbox(item) }) { Text("Dismiss") }
                     }
                 }
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        overlayGranted.value = Settings.canDrawOverlays(this)
-    }
-
-    private fun startProbe() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            startProbeInternal()
+    @Composable
+    private fun PairingDialog(pairing: PairingUi?) {
+        when (pairing) {
+            null -> {}
+            PairingUi.Connecting -> AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Pairing") },
+                text = { Text("Connecting to your computer…") },
+                confirmButton = {},
+            )
+            is PairingUi.Code -> AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Check the code") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Does your computer show this code?")
+                        Text(
+                            pairing.sas.chunked(3).joinToString(" "),
+                            style = MaterialTheme.typography.displaySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text("Only confirm if both screens match exactly.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { Button(onClick = { PortalCore.answerPairing(pairing.pairingId, true) }) { Text("They match") } },
+                dismissButton = { TextButton(onClick = { PortalCore.answerPairing(pairing.pairingId, false) }) { Text("No") } },
+            )
+            is PairingUi.Done -> AlertDialog(
+                onDismissRequest = PortalCore::clearPairing,
+                title = { Text("Paired") },
+                text = { Text("Paired with ${pairing.peer.name}.") },
+                confirmButton = { Button(onClick = PortalCore::clearPairing) { Text("OK") } },
+            )
+            is PairingUi.Failed -> AlertDialog(
+                onDismissRequest = PortalCore::clearPairing,
+                title = { Text("Pairing failed") },
+                text = { Text(pairing.reason) },
+                confirmButton = { Button(onClick = PortalCore::clearPairing) { Text("OK") } },
+            )
         }
     }
 
-    private fun startProbeInternal() {
-        if (!Settings.canDrawOverlays(this)) return
-        ContextCompat.startForegroundService(this, Intent(this, DragProbeService::class.java))
-        serviceRunning.value = true
+    @Composable
+    private fun Section(title: String, content: @Composable () -> Unit) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+
+    private fun copy(text: String) {
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText("Portal", text))
+    }
+
+    private fun open(uri: Uri, type: String?) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            if (type != null) setDataAndType(uri, type) else data = uri
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(intent) }
     }
 }

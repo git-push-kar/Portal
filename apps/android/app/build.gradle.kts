@@ -50,4 +50,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+    // QR scanning through Google Play services: no camera permission needed.
+    // Devices without Play services can paste the code instead.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

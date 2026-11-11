@@ -1,28 +1,181 @@
 package dev.portal.app
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import java.io.File
-import uniffi.portal_uniffi.PortalDevice
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import uniffi.portal_uniffi.FfiNodeConfig
+import uniffi.portal_uniffi.FfiNodeEvent
+import uniffi.portal_uniffi.FfiNodeListener
+import uniffi.portal_uniffi.FfiPeerInfo
+import uniffi.portal_uniffi.FfiReceivedItem
+import uniffi.portal_uniffi.PortalNode
+
+/** What the pairing screen should show. */
+sealed interface PairingUi {
+    data object Connecting : PairingUi
+    data class Code(val pairingId: ULong, val sas: String) : PairingUi
+    data class Done(val peer: FfiPeerInfo) : PairingUi
+    data class Failed(val reason: String) : PairingUi
+}
+
+sealed interface InboxItem {
+    val from: String
+
+    data class Text(override val from: String, val text: String) : InboxItem
+    data class Link(override val from: String, val url: String) : InboxItem
+    data class Files(override val from: String, val files: List<SavedFile>) : InboxItem
+}
+
+data class TransferUi(
+    val id: ULong,
+    val peer: String,
+    val incoming: Boolean,
+    val items: UInt,
+    val done: ULong,
+    val total: ULong,
+    val state: String,
+)
+
+data class PortalState(
+    val ready: Boolean = false,
+    val error: String? = null,
+    val deviceName: String = "",
+    val fingerprint: String = "",
+    val port: Int = 0,
+    val peers: List<FfiPeerInfo> = emptyList(),
+    val pairing: PairingUi? = null,
+    val inbox: List<InboxItem> = emptyList(),
+    val transfers: Map<ULong, TransferUi> = emptyMap(),
+)
 
 /**
- * Process-wide handle to the shared Rust core.
+ * Process-wide handle to the shared Rust node.
  *
- * The identity lives under `noBackupFilesDir`: the wrapped key is useless on
- * another device (the Keystore key does not leave this one), so it must never
- * be restored from a backup.
+ * Identity and peers live under `noBackupFilesDir`: the wrapped keys are
+ * useless on another device (the Keystore key never leaves this one), so they
+ * must never be restored from a backup. Received files land in app-private
+ * storage first and are then published to Downloads/Portal.
  */
 object PortalCore {
-    @Volatile
-    private var device: PortalDevice? = null
+    const val PORT: UShort = 47100u
+    private const val MAX_INBOX = 50
 
-    fun device(context: Context): Result<PortalDevice> = runCatching {
-        device ?: synchronized(this) {
-            device ?: run {
-                val app = context.applicationContext
-                val dir = File(app.noBackupFilesDir, "identity")
-                PortalDevice.open(dir.absolutePath, AndroidKeystoreProtector(app))
-                    .also { device = it }
+    private val _state = MutableStateFlow(PortalState())
+    val state: StateFlow<PortalState> = _state
+
+    @Volatile
+    private var node: PortalNode? = null
+    private lateinit var appContext: Context
+
+    @Synchronized
+    fun start(context: Context): PortalNode? {
+        node?.let { return it }
+        appContext = context.applicationContext
+        return runCatching {
+            val dataDir = File(appContext.noBackupFilesDir, "identity")
+            val incoming = File(appContext.filesDir, "incoming")
+            val started = PortalNode.start(
+                FfiNodeConfig(
+                    dataDir = dataDir.absolutePath,
+                    downloadDir = incoming.absolutePath,
+                    deviceName = deviceName(appContext),
+                    listenPort = PORT,
+                    advertise = emptyList(),
+                    relay = null,
+                ),
+                AndroidKeystoreProtector(appContext),
+                Listener,
+            )
+            node = started
+            _state.update {
+                it.copy(
+                    ready = true,
+                    error = null,
+                    deviceName = deviceName(appContext),
+                    fingerprint = started.fingerprint(),
+                    port = started.port().toInt(),
+                    peers = started.peers(),
+                )
             }
+            started
+        }.onFailure { error ->
+            _state.update { it.copy(ready = false, error = error.message ?: error.toString()) }
+        }.getOrNull()
+    }
+
+    fun node(): PortalNode? = node
+
+    fun beginPairing(qrText: String) {
+        val n = node ?: return
+        _state.update { it.copy(pairing = PairingUi.Connecting) }
+        runCatching { n.pairWithQr(qrText.trim()) }
+            .onFailure { e -> _state.update { it.copy(pairing = PairingUi.Failed(e.message ?: "invalid code")) } }
+    }
+
+    fun answerPairing(pairingId: ULong, accept: Boolean) {
+        node?.confirmPairing(pairingId, accept)
+        if (!accept) _state.update { it.copy(pairing = PairingUi.Failed("You rejected the code")) }
+    }
+
+    fun clearPairing() = _state.update { it.copy(pairing = null) }
+
+    fun forget(peer: FfiPeerInfo) {
+        val n = node ?: return
+        runCatching { n.forgetPeer(peer.deviceIdHex) }
+        _state.update { it.copy(peers = n.peers()) }
+    }
+
+    fun dismissInbox(item: InboxItem) = _state.update { it.copy(inbox = it.inbox - item) }
+
+    private fun deviceName(context: Context): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            ?: "${Build.MANUFACTURER} ${Build.MODEL}"
+
+    private fun pushInbox(item: InboxItem) =
+        _state.update { it.copy(inbox = (listOf(item) + it.inbox).take(MAX_INBOX)) }
+
+    private fun updateTransfer(id: ULong, f: (TransferUi) -> TransferUi) =
+        _state.update { s -> s.transfers[id]?.let { s.copy(transfers = s.transfers + (id to f(it))) } ?: s }
+
+    /** Called on a Rust background thread; only touches thread-safe state. */
+    private object Listener : FfiNodeListener {
+        override fun onEvent(event: FfiNodeEvent) {
+            when (event) {
+                is FfiNodeEvent.PairingCode ->
+                    _state.update { it.copy(pairing = PairingUi.Code(event.pairingId, event.sas)) }
+                is FfiNodeEvent.Paired -> _state.update {
+                    it.copy(pairing = PairingUi.Done(event.peer), peers = node?.peers() ?: it.peers)
+                }
+                is FfiNodeEvent.PairingFailed ->
+                    _state.update { it.copy(pairing = PairingUi.Failed(event.reason)) }
+                is FfiNodeEvent.TextReceived -> pushInbox(InboxItem.Text(event.peer.name, event.text))
+                is FfiNodeEvent.UrlReceived -> pushInbox(InboxItem.Link(event.peer.name, event.url))
+                is FfiNodeEvent.TransferStarted -> _state.update {
+                    it.copy(
+                        transfers = it.transfers + (event.transferId to TransferUi(
+                            event.transferId, event.peer.name, event.incoming, event.items,
+                            0u, event.totalBytes, "in progress",
+                        )),
+                    )
+                }
+                is FfiNodeEvent.TransferProgress ->
+                    updateTransfer(event.transferId) { it.copy(done = event.done, total = event.total) }
+                is FfiNodeEvent.TransferCompleted -> {
+                    updateTransfer(event.transferId) { it.copy(done = it.total, state = "done") }
+                    if (event.incoming) publish(event.peer.name, event.items)
+                }
+                is FfiNodeEvent.TransferFailed ->
+                    updateTransfer(event.transferId) { it.copy(state = "failed: ${event.reason}") }
+            }
+        }
+
+        private fun publish(from: String, items: List<FfiReceivedItem>) {
+            val saved = items.map { Downloads.publish(appContext, it) }
+            pushInbox(InboxItem.Files(from, saved))
         }
     }
 }

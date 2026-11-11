@@ -1,0 +1,119 @@
+package dev.portal.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+
+class DragProbeActivity : ComponentActivity() {
+    private val overlayGranted = mutableStateOf(false)
+    private val serviceRunning = mutableStateOf(false)
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        startProbeInternal()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        overlayGranted.value = Settings.canDrawOverlays(this)
+
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Portal drag probe", style = MaterialTheme.typography.headlineSmall)
+                        Text("Phase 0 experiment. The overlay logs drag metadata only. It does not read file contents.")
+                        Text("Overlay permission: ${if (overlayGranted.value) "granted" else "not granted"}")
+                        Text("Service: ${if (serviceRunning.value) "running" else "stopped"}")
+
+                        Button(onClick = {
+                            if (!Settings.canDrawOverlays(this@DragProbeActivity)) {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                            } else {
+                                startProbe()
+                            }
+                        }) {
+                            Text("Grant permission or start probe")
+                        }
+
+                        OutlinedButton(onClick = {
+                            stopService(Intent(this@DragProbeActivity, DragProbeService::class.java))
+                            serviceRunning.value = false
+                        }) {
+                            Text("Stop probe")
+                        }
+
+                        HorizontalDivider()
+
+                        Text("Manual test", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Start the probe, open Files or Photos, long-press an item, drag it to the right edge, " +
+                                "and drop it on the probe strip. Record whether the drag starts and whether a drop arrives."
+                        )
+                        Text(
+                            "A drop is only expected when the source app starts a global drag. " +
+                                "The Share sheet remains the required fallback."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        overlayGranted.value = Settings.canDrawOverlays(this)
+    }
+
+    private fun startProbe() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startProbeInternal()
+        }
+    }
+
+    private fun startProbeInternal() {
+        if (!Settings.canDrawOverlays(this)) return
+        ContextCompat.startForegroundService(this, Intent(this, DragProbeService::class.java))
+        serviceRunning.value = true
+    }
+}
