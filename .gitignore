@@ -22,3 +22,4 @@ Win32/
 bindings/kotlin/
 apps/android/app/src/main/jniLibs/
 spikes/uniffi-kotlin/out/
+apps/windows/src-tauri/gen/
