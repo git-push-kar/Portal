@@ -174,10 +174,14 @@ pub trait FfiReader: Send + Sync {
 }
 
 /// One item to send that is not a plain filesystem path.
+///
+/// Implementations must not throw from `name`/`mime`: an exception from a
+/// non-`Result` callback is fatal in UniFFI. Anything that touches I/O
+/// (`size`, `open`) returns a `Result`.
 #[uniffi::export(with_foreign)]
 pub trait FfiItemSource: Send + Sync {
     fn name(&self) -> String;
-    fn size(&self) -> u64;
+    fn size(&self) -> Result<u64, FfiError>;
     fn mime(&self) -> Option<String>;
     /// Opens a fresh stream from the beginning. Called twice per transfer:
     /// once to fingerprint, once to send.
@@ -208,7 +212,30 @@ impl SecretProtector for ForeignProtector {
     }
 }
 
-struct ForeignSource(Arc<dyn FfiItemSource>);
+/// A foreign item with its metadata resolved up front, so failures surface
+/// to the caller before any network work and the core sees plain values.
+struct ForeignSource {
+    inner: Arc<dyn FfiItemSource>,
+    name: String,
+    size: u64,
+    mime: Option<String>,
+}
+
+impl ForeignSource {
+    fn resolve(inner: Arc<dyn FfiItemSource>) -> Result<Self, FfiError> {
+        let name = inner.name();
+        let size = inner.size().map_err(|e| FfiError::Channel {
+            detail: format!("{name}: {e}"),
+        })?;
+        let mime = inner.mime();
+        Ok(Self {
+            inner,
+            name,
+            size,
+            mime,
+        })
+    }
+}
 
 struct ForeignRead(Arc<dyn FfiReader>);
 
@@ -235,19 +262,22 @@ impl Drop for ForeignRead {
 
 impl ItemSource for ForeignSource {
     fn name(&self) -> String {
-        self.0.name()
+        self.name.clone()
     }
 
     fn size(&self) -> u64 {
-        self.0.size()
+        self.size
     }
 
     fn mime(&self) -> Option<String> {
-        self.0.mime()
+        self.mime.clone()
     }
 
     fn open(&self) -> io::Result<Box<dyn Read + Send>> {
-        let reader = self.0.open().map_err(|e| io::Error::other(e.to_string()))?;
+        let reader = self
+            .inner
+            .open()
+            .map_err(|e| io::Error::other(e.to_string()))?;
         Ok(Box::new(ForeignRead(reader)))
     }
 }
@@ -392,10 +422,10 @@ impl PortalNode {
         device_id_hex: String,
         items: Vec<Arc<dyn FfiItemSource>>,
     ) -> Result<u64, FfiError> {
-        let sources: Vec<Box<dyn ItemSource>> = items
+        let sources = items
             .into_iter()
-            .map(|s| Box::new(ForeignSource(s)) as Box<dyn ItemSource>)
-            .collect();
+            .map(|s| ForeignSource::resolve(s).map(|s| Box::new(s) as Box<dyn ItemSource>))
+            .collect::<Result<Vec<_>, _>>()?;
         self.with(|n| n.send_sources(&device_id_hex, sources).map_err(node_err))
     }
 
@@ -449,8 +479,8 @@ mod tests {
         fn name(&self) -> String {
             "IMG_0001.jpg".into()
         }
-        fn size(&self) -> u64 {
-            self.0.len() as u64
+        fn size(&self) -> Result<u64, FfiError> {
+            Ok(self.0.len() as u64)
         }
         fn mime(&self) -> Option<String> {
             Some("image/jpeg".into())
@@ -538,6 +568,31 @@ mod tests {
         windows.shutdown();
         phone.shutdown();
         assert!(windows.create_pairing_offer().is_err());
+
+        // A source whose size cannot be read fails cleanly, not fatally.
+        struct Unreadable;
+        impl FfiItemSource for Unreadable {
+            fn name(&self) -> String {
+                "denied.jpg".into()
+            }
+            fn size(&self) -> Result<u64, FfiError> {
+                Err(FfiError::Channel {
+                    detail: "no access".into(),
+                })
+            }
+            fn mime(&self) -> Option<String> {
+                None
+            }
+            fn open(&self) -> Result<Arc<dyn FfiReader>, FfiError> {
+                Err(FfiError::Channel {
+                    detail: "no access".into(),
+                })
+            }
+        }
+        let err = phone
+            .send_items(laptop.device_id_hex, vec![Arc::new(Unreadable)])
+            .unwrap_err();
+        assert!(err.to_string().contains("denied.jpg"), "{err}");
         let _ = std::fs::remove_dir_all(wroot);
         let _ = std::fs::remove_dir_all(proot);
     }

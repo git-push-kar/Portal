@@ -1,34 +1,33 @@
 # Android app scaffold
 
-The app contains the Share target (the required ingestion path), Android
-Keystore-backed device identity, and the Phase 0 drag overlay probe. It builds
-with Gradle and has run on an x86_64 API 37 emulator; see
-[docs/PHASE_1_STATUS.md](../../docs/PHASE_1_STATUS.md). No physical device
-has been tested.
+The Android app pairs with the Windows app, sends through the Share sheet or
+“Send files…”, and receives into Downloads/Portal. It has been built and run
+on an x86_64 API 37 emulator, including pairing with the Windows app. See
+[docs/STATUS.md](../../docs/STATUS.md).
 
 ## What is here
 
-- `ShareActivity.kt`, `SharedItem.kt`: Share-sheet target for `SEND` and
-  `SEND_MULTIPLE`; reads item metadata only.
+- `PortalCore.kt`: runs the shared Rust node (`PortalNode`) and maps its
+  events to UI state. Identity lives under `noBackupFilesDir`.
 - `AndroidKeystoreProtector.kt`: AES-256-GCM key in the Android Keystore that
-  wraps the device static key for the Rust core.
-- `PortalCore.kt`: opens the device identity under `noBackupFilesDir`.
-- `MainActivity.kt`: Compose screen to request overlay/notification permission
-  and start/stop the probe.
-- `DragProbeService.kt`: foreground service with a right-edge
-  `TYPE_APPLICATION_OVERLAY` view and an `OnDragListener`.
-- Manifest permissions: `SYSTEM_ALERT_WINDOW`, foreground-service permissions,
-  and `POST_NOTIFICATIONS`.
+  wraps the device key and peer list for the Rust core.
+- `MainActivity.kt`: pairing (scan, paste, or `portal://pair` link — which only
+  pre-fills), the code check, paired devices, transfers, and the inbox. Opening
+  anything is always a tap; risky files are never opened.
+- `ShareActivity.kt`, `SharedItem.kt`, `ContentUriSource.kt`: Share target
+  for `SEND`/`SEND_MULTIPLE`; content URIs are streamed, never copied first.
+- `Downloads.kt`: publishes verified files to `Download/Portal` via MediaStore.
+- `DragProbeActivity.kt`, `DragProbeService.kt`: the Phase 0 overlay probe.
 
-The probe logs only drag actions, MIME types, and whether an item has a URI,
-text, or HTML. It does not open or read dropped files.
+QR scanning uses the Google Play services code scanner (no camera
+permission). Devices without Play services can paste the code.
 
 ## Build prerequisites
 
 - JDK 17+
 - Android SDK platform 35 and build-tools
-- Android NDK 27.2.12479018 (r27c)
-- Rust core built for `aarch64-linux-android`
+- Android NDK 27.2.12479018 (r27c) (NDK 30 also works)
+- Rust core built for `aarch64-linux-android` and `x86_64-linux-android`
 
 Generate UniFFI bindings from the repository root:
 

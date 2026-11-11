@@ -113,7 +113,7 @@ object PortalCore {
         val n = node ?: return
         _state.update { it.copy(pairing = PairingUi.Connecting) }
         runCatching { n.pairWithQr(qrText.trim()) }
-            .onFailure { e -> _state.update { it.copy(pairing = PairingUi.Failed(e.message ?: "invalid code")) } }
+            .onFailure { e -> _state.update { it.copy(pairing = PairingUi.Failed(e.userMessage())) } }
     }
 
     fun answerPairing(pairingId: ULong, accept: Boolean) {
@@ -141,9 +141,20 @@ object PortalCore {
     private fun updateTransfer(id: ULong, f: (TransferUi) -> TransferUi) =
         _state.update { s -> s.transfers[id]?.let { s.copy(transfers = s.transfers + (id to f(it))) } ?: s }
 
-    /** Called on a Rust background thread; only touches thread-safe state. */
+    /**
+     * Called on a Rust background thread; only touches thread-safe state.
+     * Must never throw: an exception from this callback is fatal in UniFFI.
+     */
     private object Listener : FfiNodeListener {
         override fun onEvent(event: FfiNodeEvent) {
+            try {
+                handle(event)
+            } catch (e: Throwable) {
+                android.util.Log.e("Portal", "event handling failed", e)
+            }
+        }
+
+        private fun handle(event: FfiNodeEvent) {
             when (event) {
                 is FfiNodeEvent.PairingCode ->
                     _state.update { it.copy(pairing = PairingUi.Code(event.pairingId, event.sas)) }

@@ -34,4 +34,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Unwind, not abort: the core runs on app-owned threads inside Android and
+# Windows processes. A panic must end one operation, never the whole app, and
+# UniFFI converts panics at the FFI boundary into exceptions only when
+# unwinding is available.
+panic = "unwind"

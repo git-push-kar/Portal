@@ -73,3 +73,58 @@ jobs:
           name: kotlin-bindings
           path: bindings/kotlin
           if-no-files-found: error
+
+  windows-app:
+    name: Windows app (Tauri)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/windows/src-tauri
+      - name: Build
+        run: cargo build --manifest-path apps/windows/src-tauri/Cargo.toml
+
+  android-app:
+    name: Android app (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: Swatinem/rust-cache@v2
+      - name: Native libraries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          ./scripts/build-android.sh
+          for abi in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
+            mkdir -p "apps/android/app/src/main/jniLibs/${abi%%:*}"
+            cp "target/${abi#*:}/release/libportal_uniffi.so" "apps/android/app/src/main/jniLibs/${abi%%:*}/"
+          done
+          ./scripts/check-android-package.sh --jniLibs
+      - name: Kotlin bindings
+        run: |
+          cargo build -p portal-uniffi
+          cargo run -p portal-uniffi --bin uniffi-bindgen -- generate \
+            --library target/debug/libportal_uniffi.so \
+            --language kotlin --out-dir bindings/kotlin --no-format
+      - name: Assemble debug APK
+        working-directory: apps/android
+        run: ./gradlew :app:assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-debug-apk
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

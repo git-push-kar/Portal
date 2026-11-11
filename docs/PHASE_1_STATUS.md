@@ -4,7 +4,8 @@
 **Branch:** `phase1-trust-boundary`
 **Scope:** the Phase 1 entry conditions in [PHASE_0_REPORT.md](PHASE_0_REPORT.md)
 and the order in [PHASE_0_APPROACH.md §9](PHASE_0_APPROACH.md#9-phase-1-approach).
-**State:** in progress. This is a progress record, not an exit report.
+**State:** superseded by [STATUS.md](STATUS.md), which tracks all phases.
+This file is the dated record of the first Phase 1 increment.
 
 ## Summary
 

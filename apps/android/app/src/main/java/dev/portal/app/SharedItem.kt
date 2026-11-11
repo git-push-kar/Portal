@@ -65,7 +65,7 @@ object ShareIntentParser {
         return items
     }
 
-    private fun describe(uri: Uri, resolver: ContentResolver, fallbackType: String?): SharedItem {
+    fun describe(uri: Uri, resolver: ContentResolver, fallbackType: String?): SharedItem.Content {
         var name: String? = null
         var size: Long? = null
         runCatching {
@@ -82,15 +82,24 @@ object ShareIntentParser {
                 }
             }
         }
-        val mime = runCatching { resolver.getType(uri) }.getOrNull() ?: fallbackType
+        val mime = runCatching { resolver.getType(uri) }.getOrNull()
+            ?.takeIf { it != "*/*" } ?: fallbackType?.takeIf { '*' !in it }
         return SharedItem.Content(
             uri = uri,
             // The name comes from another app; it is display-only here and is
-            // sanitized by the core before it ever becomes a path.
-            displayName = name ?: uri.lastPathSegment ?: "shared item",
+            // sanitized by the core before it ever becomes a path. Providers
+            // that hide the name get "<last segment>.<extension for MIME>".
+            displayName = name ?: fallbackName(uri, mime),
             sizeBytes = size?.takeIf { it >= 0 },
             mimeType = mime,
         )
+    }
+
+    private fun fallbackName(uri: Uri, mime: String?): String {
+        val base = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared item"
+        if ('.' in base) return base
+        val ext = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+        return if (ext != null) "$base.$ext" else base
     }
 
     private fun asLink(text: String): SharedItem.Link? {

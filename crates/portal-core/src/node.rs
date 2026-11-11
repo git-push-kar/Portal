@@ -704,7 +704,13 @@ impl Inner {
         displayed_qr: bool,
     ) -> Result<PeerInfo, NodeError> {
         let seen = stream.peer_addr().ok().map(|a| a.ip());
-        run_pairing_handshake(&mut stream, &mut flow)?;
+        run_pairing_handshake(&mut stream, &mut flow).map_err(|e| match e {
+            ConnError::Closed => NodeError::Pairing(
+                "the other device is not waiting for this code; show a new code and try again"
+                    .into(),
+            ),
+            other => other.into(),
+        })?;
         let sas = flow
             .sas()
             .ok_or_else(|| NodeError::Pairing("no code".into()))?

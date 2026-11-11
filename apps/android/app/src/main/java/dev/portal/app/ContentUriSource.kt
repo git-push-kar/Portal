@@ -19,16 +19,22 @@ class ContentUriSource(
     override fun size(): ULong {
         item.sizeBytes?.let { return it.toULong() }
         // Some providers do not report a size; measure it once.
-        return resolver.openInputStream(item.uri)?.use { stream ->
-            var total = 0L
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = stream.read(buf)
-                if (n < 0) break
-                total += n
-            }
-            total.toULong()
-        } ?: 0u
+        return try {
+            resolver.openInputStream(item.uri)?.use { stream ->
+                var total = 0L
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    total += n
+                }
+                total.toULong()
+            } ?: throw FfiException.Channel(detail = "cannot open ${name()}")
+        } catch (e: FfiException) {
+            throw e
+        } catch (e: Exception) {
+            throw FfiException.Channel(detail = "cannot read ${name()}: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun mime(): String? = item.mimeType

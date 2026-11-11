@@ -174,7 +174,7 @@ class ShareActivity : ComponentActivity() {
                 onSuccess = { id ->
                     if (id != null) transferId.value = id else status.value = "Sent."
                 },
-                onFailure = { status.value = "Could not send: ${it.message}" },
+                onFailure = { status.value = "Could not send: ${it.userMessage()}" },
             )
         }
     }

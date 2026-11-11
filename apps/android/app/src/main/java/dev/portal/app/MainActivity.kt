@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,18 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 class MainActivity : ComponentActivity() {
     private val pasted = mutableStateOf("")
+
+    /** System picker: grants Portal read access to exactly what the user picks. */
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        val send = Intent(this, ShareActivity::class.java).apply {
+            action = Intent.ACTION_SEND_MULTIPLE
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(send)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,8 +146,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (state.peers.isNotEmpty()) {
+                    Button(onClick = { pickFiles.launch(arrayOf("*/*")) }) { Text("Send files…") }
                     Text(
-                        "To send, use Share → “Send with Portal” from any app.",
+                        "Or use Share → “Send with Portal” from any app.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
