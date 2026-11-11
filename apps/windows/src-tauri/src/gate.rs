@@ -18,7 +18,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, w, Ref, Result};
@@ -48,7 +48,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
     GetWindowThreadProcessId, KillTimer, PostMessageW, RegisterClassW, SetTimer,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, GUITHREADINFO,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, UpdateLayeredWindow,
+    GUITHREADINFO,
     GUI_INMOVESIZE, MSG, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CYDRAG, SW_HIDE, SW_SHOWNOACTIVATE,
     ULW_ALPHA, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -71,6 +72,15 @@ pub enum Outcome {
 
 type OnDrop = Arc<dyn Fn(Dropped) + Send + Sync>;
 
+/// Gate diagnostics, enabled with PORTAL_GATE_DEBUG=1.
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        if std::env::var_os("PORTAL_GATE_DEBUG").is_some() {
+            eprintln!("gate: {}", format!($($arg)*));
+        }
+    };
+}
+
 const WM_GATE_SHOW: u32 = WM_APP + 1;
 const WM_GATE_HIDE: u32 = WM_APP + 2;
 const WM_GATE_OUTCOME: u32 = WM_APP + 3;
@@ -78,6 +88,11 @@ const TIMER_ANIMATE: usize = 1;
 const TIMER_CLOSE: usize = 2;
 
 static GATE_HWND: AtomicIsize = AtomicIsize::new(0);
+// Mouse-gesture state shared between the hook thread and the gate thread.
+static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+static DRAGGING: AtomicBool = AtomicBool::new(false);
+static DOWN_X: AtomicI32 = AtomicI32::new(0);
+static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static LABEL: Mutex<String> = Mutex::new(String::new());
 
 /// Sets the "Drop to send to …" label (called when the target device changes).
@@ -137,9 +152,6 @@ struct Gate {
     left: i32,
     top: i32,
     on_drop: OnDrop,
-    // Mouse hook state
-    down_at: Option<POINT>,
-    dragging: bool,
 }
 
 thread_local! {
@@ -188,14 +200,15 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
             left: 0,
             top: 0,
             on_drop,
-            down_at: None,
-            dragging: false,
         })
     });
 
     let target: IDropTarget = DropTarget.into();
     RegisterDragDrop(hwnd, &target)?;
-    let _hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)?;
+    std::thread::Builder::new()
+        .name("portal-gate-hook".into())
+        .spawn(|| unsafe { hook_thread() })
+        .map_err(|e| windows::core::Error::new(windows::core::HRESULT(-1), e.to_string()))?;
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -209,37 +222,70 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
 // Mouse hook: detect a drag gesture starting anywhere.
 // ---------------------------------------------------------------------------
 
+/// Owns the low-level mouse hook. It does nothing but compare coordinates
+/// and post messages, so it always answers within the system's hook
+/// timeout. Windows silently drops low-level hooks that answer late, so the
+/// hook is also re-registered every 30 seconds.
+unsafe fn hook_thread() {
+    const TIMER_REHOOK: usize = 1;
+    let mut hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
+    trace!("hook installed: {}", hook.is_some());
+    let _ = SetTimer(None, TIMER_REHOOK, 30_000, None);
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        if msg.message == WM_TIMER {
+            if let Some(h) = hook.take() {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
+            continue;
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+fn post_to_gate(message: u32) {
+    let hwnd = GATE_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        let msg = wparam.0 as u32;
-        with_gate(|g| match msg {
+        match wparam.0 as u32 {
             WM_LBUTTONDOWN => {
-                g.down_at = Some(info.pt);
-                g.dragging = false;
+                trace!("button down {},{}", info.pt.x, info.pt.y);
+                DOWN_X.store(info.pt.x, Ordering::Relaxed);
+                DOWN_Y.store(info.pt.y, Ordering::Relaxed);
+                BUTTON_DOWN.store(true, Ordering::Relaxed);
+                DRAGGING.store(false, Ordering::Relaxed);
             }
             WM_MOUSEMOVE => {
-                if let (Some(start), false) = (g.down_at, g.dragging) {
-                    let dx = (info.pt.x - start.x).abs();
-                    let dy = (info.pt.y - start.y).abs();
-                    if dx > GetSystemMetrics(SM_CXDRAG) * 2 || dy > GetSystemMetrics(SM_CYDRAG) * 2
-                    {
-                        g.dragging = true;
+                if BUTTON_DOWN.load(Ordering::Relaxed) && !DRAGGING.load(Ordering::Relaxed) {
+                    let dx = (info.pt.x - DOWN_X.load(Ordering::Relaxed)).abs();
+                    let dy = (info.pt.y - DOWN_Y.load(Ordering::Relaxed)).abs();
+                    if dx > GetSystemMetrics(SM_CXDRAG) * 2 || dy > GetSystemMetrics(SM_CYDRAG) * 2 {
+                        DRAGGING.store(true, Ordering::Relaxed);
+                        trace!("drag gesture; window move: {}", moving_a_window());
                         if !moving_a_window() {
-                            let _ = PostMessageW(Some(g.hwnd), WM_GATE_SHOW, WPARAM(0), LPARAM(0));
+                            post_to_gate(WM_GATE_SHOW);
                         }
                     }
                 }
             }
             WM_LBUTTONUP => {
-                g.down_at = None;
-                if g.dragging {
-                    g.dragging = false;
-                    let _ = PostMessageW(Some(g.hwnd), WM_GATE_HIDE, WPARAM(0), LPARAM(0));
+                BUTTON_DOWN.store(false, Ordering::Relaxed);
+                if DRAGGING.swap(false, Ordering::Relaxed) {
+                    post_to_gate(WM_GATE_HIDE);
                 }
             }
             _ => {}
-        });
+        }
     }
     CallNextHookEx(None, code, wparam, lparam)
 }
@@ -262,6 +308,7 @@ unsafe fn moving_a_window() -> bool {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_GATE_SHOW => {
+            trace!("show");
             with_gate(|g| {
                 if g.mode == Mode::Hidden {
                     place(g);
@@ -290,7 +337,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 {
                 TIMER_ANIMATE => {
                     with_gate(|g| {
-                        g.phase = (g.phase + 0.045) % 1.0;
+                        g.phase = (g.phase + 0.065) % 1.0;
                         paint(g);
                     });
                 }
@@ -299,7 +346,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     with_gate(|g| {
                         // Stay open while the result is showing or a drag is
                         // still hovering the portal.
-                        if !matches!(g.mode, Mode::Open) || !g.dragging {
+                        if !matches!(g.mode, Mode::Open) || !DRAGGING.load(Ordering::Relaxed) {
                             set_mode(g, Mode::Hidden)
                         }
                     });
@@ -343,7 +390,7 @@ unsafe fn set_mode(g: &mut Gate, mode: Mode) {
     paint(g);
     if was == Mode::Hidden {
         let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetTimer(Some(g.hwnd), TIMER_ANIMATE, 33, None);
+        let _ = SetTimer(Some(g.hwnd), TIMER_ANIMATE, 50, None);
     }
 }
 
@@ -658,10 +705,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
         unsafe {
             *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
             if ok {
-                with_gate(|g| {
-                    g.dragging = true;
-                    set_mode(g, Mode::Open)
-                });
+                DRAGGING.store(true, Ordering::Relaxed);
+                with_gate(|g| set_mode(g, Mode::Open));
             }
         }
         Ok(())
@@ -694,15 +739,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         let dropped = data.as_ref().and_then(|d| unsafe { extract(d) });
+        trace!("drop {:?}", dropped);
         unsafe {
             *effect = if dropped.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
         match dropped {
             Some(item) => {
-                let callback = with_gate(|g| {
-                    g.dragging = false;
-                    g.on_drop.clone()
-                });
+                DRAGGING.store(false, Ordering::Relaxed);
+                let callback = with_gate(|g| g.on_drop.clone());
                 if let Some(cb) = callback {
                     cb(item);
                 }

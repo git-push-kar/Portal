@@ -7,6 +7,7 @@ import android.view.DragEvent
 object GateDrop {
     fun extract(context: Context, event: DragEvent): List<SharedItem> {
         val clip = event.clipData ?: return emptyList()
+        takeUriPermissions(event)
         val out = mutableListOf<SharedItem>()
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i)
@@ -23,5 +24,21 @@ object GateDrop {
             }
         }
         return out.take(ShareIntentParser.MAX_ITEMS)
+    }
+
+    /**
+     * Files dragged from other apps arrive as content URIs that need the
+     * drag's read grant. Activities get it from requestDragAndDropPermissions;
+     * an overlay has no Activity, so this calls the same platform object
+     * directly. If the platform refuses, reading fails cleanly and the user
+     * is told to use Share instead.
+     */
+    private fun takeUriPermissions(event: DragEvent) {
+        runCatching {
+            val cls = Class.forName("android.view.DragAndDropPermissions")
+            val obtain = cls.getDeclaredMethod("obtain", DragEvent::class.java).apply { isAccessible = true }
+            val permissions = obtain.invoke(null, event) ?: return
+            cls.getDeclaredMethod("takeTransient").apply { isAccessible = true }.invoke(permissions)
+        }
     }
 }

@@ -54,6 +54,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PAIRING_IO_TIMEOUT: Duration = Duration::from_secs(PAIRING_TTL_SECS + 30);
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(PAIRING_TTL_SECS);
+/// How long an incoming file request waits for the user.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(110);
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -90,6 +92,23 @@ pub struct PeerInfo {
     pub dev_id_hex: String,
     pub name: String,
     pub fingerprint: String,
+    pub auto_accept: bool,
+}
+
+/// One item in an incoming request, for the "Allow?" prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferSummary {
+    pub name: String,
+    pub size: u64,
+    pub risky: bool,
+}
+
+/// The user's answer to a [`NodeEvent::TransferRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    pub accept: bool,
+    /// Also accept future transfers from this device without asking.
+    pub always: bool,
 }
 
 impl From<&StoredPeer> for PeerInfo {
@@ -98,6 +117,7 @@ impl From<&StoredPeer> for PeerInfo {
             dev_id_hex: peer.dev_id_hex(),
             name: peer.name.clone(),
             fingerprint: fingerprint(&peer.static_pub),
+            auto_accept: peer.auto_accept,
         }
     }
 }
@@ -124,6 +144,15 @@ pub enum NodeEvent {
     TextReceived {
         peer: PeerInfo,
         text: String,
+    },
+    /// A paired device wants to send files. Answer with
+    /// [`Node::respond_transfer`]; unanswered requests are declined after
+    /// [`REQUEST_TIMEOUT`].
+    TransferRequest {
+        transfer_id: u64,
+        peer: PeerInfo,
+        items: Vec<OfferSummary>,
+        total_bytes: u64,
     },
     UrlReceived {
         peer: PeerInfo,
@@ -187,6 +216,7 @@ struct Inner {
     events: Arc<dyn NodeEvents>,
     pending_offer: Mutex<Option<PairingQr>>,
     confirmations: Mutex<HashMap<u64, mpsc::Sender<bool>>>,
+    requests: Mutex<HashMap<u64, mpsc::Sender<Decision>>>,
     next_id: AtomicU64,
     port: u16,
     shutdown: AtomicBool,
@@ -252,6 +282,7 @@ impl Node {
             events,
             pending_offer: Mutex::new(None),
             confirmations: Mutex::new(HashMap::new()),
+            requests: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             port,
             shutdown: AtomicBool::new(false),
@@ -367,6 +398,22 @@ impl Node {
         }
     }
 
+    /// The user's answer to a [`NodeEvent::TransferRequest`].
+    pub fn respond_transfer(&self, transfer_id: u64, decision: Decision) -> bool {
+        match lock(&self.inner.requests).remove(&transfer_id) {
+            Some(tx) => tx.send(decision).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Turns "Always allow" on or off for a device.
+    pub fn set_auto_accept(&self, dev_id_hex: &str, value: bool) -> Result<bool, NodeError> {
+        self.inner
+            .peers
+            .set_auto_accept(&parse_dev_id(dev_id_hex)?, value)
+            .map_err(|e| NodeError::Storage(e.to_string()))
+    }
+
     pub fn send_text(&self, dev_id_hex: &str, text: &str) -> Result<(), NodeError> {
         let message = if is_single_url(text) {
             Message::Url {
@@ -416,6 +463,10 @@ impl Node {
             let info = PeerInfo::from(&peer);
             let result = (|| -> Result<(), NodeError> {
                 let mut conn = inner.connect(&peer)?;
+                // The receiver may ask its user first.
+                conn.stream()
+                    .set_read_timeout(Some(REQUEST_TIMEOUT + Duration::from_secs(20)))
+                    .ok();
                 inner.events.on_event(NodeEvent::TransferStarted {
                     transfer_id,
                     peer: info.clone(),
@@ -748,6 +799,7 @@ impl Inner {
             static_pub: conn.peer().static_pub,
             name: clean_name(&name),
             paired_at: now_unix(),
+            auto_accept: false,
             lan: Vec::new(),
         };
         self.peers
@@ -855,6 +907,31 @@ impl Inner {
         }
     }
 
+    /// Raises a TransferRequest and waits for the user's decision.
+    fn ask(&self, transfer_id: u64, info: &PeerInfo, items: &[crate::wire::OfferItem]) -> Decision {
+        let (tx, rx) = mpsc::channel();
+        lock(&self.requests).insert(transfer_id, tx);
+        self.events.on_event(NodeEvent::TransferRequest {
+            transfer_id,
+            peer: info.clone(),
+            items: items
+                .iter()
+                .map(|i| OfferSummary {
+                    name: i.name.clone(),
+                    size: i.size,
+                    risky: crate::handlers::is_risky_name(&i.name),
+                })
+                .collect(),
+            total_bytes: items.iter().map(|i| i.size).sum(),
+        });
+        let decision = rx.recv_timeout(REQUEST_TIMEOUT).unwrap_or(Decision {
+            accept: false,
+            always: false,
+        });
+        lock(&self.requests).remove(&transfer_id);
+        decision
+    }
+
     fn receive_offer(
         &self,
         conn: &mut Connection<TcpStream>,
@@ -863,6 +940,27 @@ impl Inner {
         items: Vec<crate::wire::OfferItem>,
     ) -> bool {
         let transfer_id = self.next_id();
+        let risky = items
+            .iter()
+            .any(|i| crate::handlers::is_risky_name(&i.name));
+        let auto = self
+            .peers
+            .get(&conn.peer().dev_id)
+            .is_some_and(|p| p.auto_accept);
+        if !auto || risky {
+            let decision = self.ask(transfer_id, info, &items);
+            if !decision.accept {
+                let _ = engine::decline(conn, remote_id, "declined");
+                self.events.on_event(NodeEvent::TransferFailed {
+                    transfer_id,
+                    reason: "Declined".into(),
+                });
+                return true;
+            }
+            if decision.always {
+                let _ = self.peers.set_auto_accept(&conn.peer().dev_id, true);
+            }
+        }
         self.events.on_event(NodeEvent::TransferStarted {
             transfer_id,
             peer: info.clone(),

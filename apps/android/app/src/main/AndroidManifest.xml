@@ -70,6 +70,10 @@
             android:name=".CopyReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".RequestReceiver"
+            android:exported="false" />
+
         <service
             android:name=".DragProbeService"
             android:exported="false"

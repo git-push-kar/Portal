@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use portal_core::keystore::DpapiProtector;
-use portal_core::node::{pairing_link, Node, NodeConfig, NodeEvent, NodeEvents, PeerInfo};
+use portal_core::node::{
+    pairing_link, Decision, Node, NodeConfig, NodeEvent, NodeEvents, PeerInfo,
+};
 use serde_json::{json, Value};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 
@@ -65,7 +67,12 @@ fn send_dropped(app: AppHandle, node: Arc<Node>, chosen: Arc<std::sync::Mutex<Op
 }
 
 fn peer_json(p: &PeerInfo) -> Value {
-    json!({ "id": p.dev_id_hex, "name": p.name, "fingerprint": p.fingerprint })
+    json!({
+        "id": p.dev_id_hex,
+        "name": p.name,
+        "fingerprint": p.fingerprint,
+        "autoAccept": p.auto_accept
+    })
 }
 
 /// The UI only ever sees plain JSON; no secrets (QR PSKs excepted, which are
@@ -87,6 +94,18 @@ fn event_json(event: &NodeEvent) -> Value {
         NodeEvent::UrlReceived { peer, url } => {
             json!({ "type": "url", "peer": peer_json(peer), "url": url })
         }
+        NodeEvent::TransferRequest {
+            transfer_id,
+            peer,
+            items,
+            total_bytes,
+        } => json!({
+            "type": "transferRequest", "transferId": transfer_id, "peer": peer_json(peer),
+            "total": total_bytes,
+            "items": items.iter().map(|i| json!({
+                "name": i.name, "size": i.size, "risky": i.risky
+            })).collect::<Vec<_>>()
+        }),
         NodeEvent::TransferStarted {
             transfer_id,
             peer,
@@ -131,8 +150,18 @@ impl NodeEvents for Emit {
                 refresh_gate_label(&portal.node, &portal.target);
             }
         }
-        // Text and links pop out of the portal as notifications with Copy.
-        if matches!(event, NodeEvent::TextReceived { .. } | NodeEvent::UrlReceived { .. }) {
+        // Text, links, file requests, and transfer progress pop out of the
+        // portal as notifications.
+        if matches!(
+            event,
+            NodeEvent::TextReceived { .. }
+                | NodeEvent::UrlReceived { .. }
+                | NodeEvent::TransferRequest { .. }
+                | NodeEvent::TransferStarted { .. }
+                | NodeEvent::TransferProgress { .. }
+                | NodeEvent::TransferCompleted { .. }
+                | NodeEvent::TransferFailed { .. }
+        ) {
             toast::notify(&self.0, payload.clone());
         }
         let _ = self.0.emit("portal", payload);
@@ -199,6 +228,21 @@ fn pair_with_code(portal: State<'_, Portal>, code: String) -> Result<u64, String
 #[tauri::command]
 fn confirm_pairing(portal: State<'_, Portal>, pairing_id: u64, accept: bool) -> bool {
     portal.node.confirm_pairing(pairing_id, accept)
+}
+
+#[tauri::command]
+fn respond_transfer(portal: State<'_, Portal>, transfer_id: u64, accept: bool, always: bool) -> bool {
+    portal
+        .node
+        .respond_transfer(transfer_id, Decision { accept, always })
+}
+
+#[tauri::command]
+fn set_auto_accept(portal: State<'_, Portal>, peer: String, value: bool) -> Result<bool, String> {
+    portal
+        .node
+        .set_auto_accept(&peer, value)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -333,6 +377,8 @@ pub fn run() {
             open_downloads,
             open_url,
             set_target,
+            respond_transfer,
+            set_auto_accept,
             toast::toast_ready,
             toast::toast_resize,
             toast::toast_hide,

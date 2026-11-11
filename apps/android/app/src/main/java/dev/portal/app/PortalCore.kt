@@ -40,6 +40,14 @@ data class TransferUi(
     val state: String,
 )
 
+/** An incoming file request waiting for the user. */
+data class RequestUi(
+    val id: ULong,
+    val from: String,
+    val items: List<uniffi.portal_uniffi.FfiOfferItem>,
+    val total: ULong,
+)
+
 data class PortalState(
     val ready: Boolean = false,
     val error: String? = null,
@@ -50,6 +58,7 @@ data class PortalState(
     val pairing: PairingUi? = null,
     val inbox: List<InboxItem> = emptyList(),
     val transfers: Map<ULong, TransferUi> = emptyMap(),
+    val requests: List<RequestUi> = emptyList(),
 )
 
 /**
@@ -147,6 +156,19 @@ object PortalCore {
 
     fun dismissInbox(item: InboxItem) = _state.update { it.copy(inbox = it.inbox - item) }
 
+    /** Answers an incoming file request (from the dialog or the notification). */
+    fun respond(context: Context, id: ULong, accept: Boolean, always: Boolean) {
+        node?.respondTransfer(id, accept, always)
+        TransferNotifications.clearRequest(context, id)
+        _state.update { s -> s.copy(requests = s.requests.filterNot { it.id == id }, peers = node?.peers() ?: s.peers) }
+    }
+
+    fun setAutoAccept(peer: FfiPeerInfo, value: Boolean) {
+        val n = node ?: return
+        runCatching { n.setAutoAccept(peer.deviceIdHex, value) }
+        _state.update { it.copy(peers = n.peers()) }
+    }
+
     private const val PREFS = "portal"
     private const val KEY_PREFERRED = "preferred_peer"
 
@@ -223,28 +245,59 @@ object PortalCore {
                     pushInbox(InboxItem.Link(event.peer.name, event.url))
                     Notifications.received(appContext, event.peer.name, event.url, isLink = true)
                 }
-                is FfiNodeEvent.TransferStarted -> _state.update {
-                    it.copy(
-                        transfers = it.transfers + (event.transferId to TransferUi(
-                            event.transferId, event.peer.name, event.incoming, event.items,
-                            0u, event.totalBytes, "in progress",
-                        )),
-                    )
+                is FfiNodeEvent.TransferRequest -> {
+                    _state.update {
+                        it.copy(requests = it.requests + RequestUi(event.transferId, event.peer.name, event.items, event.totalBytes))
+                    }
+                    TransferNotifications.request(appContext, event.transferId, event.peer.name, event.items, event.totalBytes)
                 }
-                is FfiNodeEvent.TransferProgress ->
-                    updateTransfer(event.transferId) { it.copy(done = event.done, total = event.total) }
-                is FfiNodeEvent.TransferCompleted -> {
-                    updateTransfer(event.transferId) { it.copy(done = it.total, state = "done") }
-                    if (event.incoming) publish(event.peer.name, event.items)
+                is FfiNodeEvent.TransferStarted -> {
+                    if (event.incoming) {
+                        TransferNotifications.started(appContext, event.transferId, event.peer.name, event.totalBytes)
+                    }
+                    startTransfer(event)
                 }
-                is FfiNodeEvent.TransferFailed ->
-                    updateTransfer(event.transferId) { it.copy(state = "failed: ${event.reason}") }
+                else -> handleRest(event)
             }
         }
 
-        private fun publish(from: String, items: List<FfiReceivedItem>) {
+        private fun startTransfer(event: FfiNodeEvent.TransferStarted) = _state.update {
+            it.copy(
+                transfers = it.transfers + (
+                    event.transferId to TransferUi(
+                        event.transferId, event.peer.name, event.incoming, event.items,
+                        0u, event.totalBytes, if (event.incoming) "in progress" else "waiting for the other device",
+                    )
+                    ),
+            )
+        }
+
+        private fun handleRest(event: FfiNodeEvent) {
+            when (event) {
+                is FfiNodeEvent.TransferProgress -> {
+                    updateTransfer(event.transferId) { it.copy(done = event.done, total = event.total, state = "in progress") }
+                    val t = _state.value.transfers[event.transferId]
+                    if (t?.incoming == true) {
+                        TransferNotifications.progress(appContext, event.transferId, t.peer, event.done, event.total)
+                    }
+                }
+                is FfiNodeEvent.TransferCompleted -> {
+                    updateTransfer(event.transferId) { it.copy(done = it.total, state = "done") }
+                    if (event.incoming) publish(event.transferId, event.peer.name, event.items)
+                }
+                is FfiNodeEvent.TransferFailed -> {
+                    updateTransfer(event.transferId) { it.copy(state = "failed: ${event.reason}") }
+                    TransferNotifications.failed(appContext, event.transferId)
+                    _state.update { s -> s.copy(requests = s.requests.filterNot { it.id == event.transferId }) }
+                }
+                else -> {}
+            }
+        }
+
+        private fun publish(id: ULong, from: String, items: List<FfiReceivedItem>) {
             val saved = items.map { Downloads.publish(appContext, it) }
             pushInbox(InboxItem.Files(from, saved))
+            TransferNotifications.completed(appContext, id, from, saved)
         }
     }
 }

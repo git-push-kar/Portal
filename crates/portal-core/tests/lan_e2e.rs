@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portal_core::keystore::{KeyStoreError, SecretProtector};
-use portal_core::node::{Node, NodeConfig, NodeEvent, NodeEvents};
+use portal_core::node::{Decision, Node, NodeConfig, NodeEvent, NodeEvents};
 
 struct XorProtector;
 
@@ -175,7 +175,56 @@ fn pair_send_restart_and_reconnect() {
     let photo: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
     std::fs::write(folder.join("raw/img.jpg"), &photo).unwrap();
     std::fs::write(folder.join("caption.txt"), b"sunset").unwrap();
-    let transfer = laptop.node.send_paths(&phone_id, vec![folder]).unwrap();
+    let transfer = laptop
+        .node
+        .send_paths(&phone_id, vec![folder.clone()])
+        .unwrap();
+
+    // The phone is asked first. Declining reaches the sender as a rejection.
+    let request = phone.wait(|e| match e {
+        NodeEvent::TransferRequest {
+            transfer_id,
+            items,
+            peer,
+            ..
+        } => Some((transfer_id, items, peer)),
+        _ => None,
+    });
+    assert_eq!(request.2.name, "Laptop");
+    assert_eq!(request.1.len(), 2);
+    assert!(phone.node.respond_transfer(
+        request.0,
+        Decision {
+            accept: false,
+            always: false
+        }
+    ));
+    let reason = laptop.wait(|e| match e {
+        NodeEvent::TransferFailed {
+            transfer_id,
+            reason,
+        } if transfer_id == transfer => Some(reason),
+        _ => None,
+    });
+    assert!(reason.contains("declined"), "{reason}");
+    assert!(!phone.downloads().join("Album").exists());
+
+    // Second try: allow, and always allow from now on.
+    let transfer = laptop
+        .node
+        .send_paths(&phone_id, vec![folder.clone()])
+        .unwrap();
+    let request_id = phone.wait(|e| match e {
+        NodeEvent::TransferRequest { transfer_id, .. } => Some(transfer_id),
+        _ => None,
+    });
+    phone.node.respond_transfer(
+        request_id,
+        Decision {
+            accept: true,
+            always: true,
+        },
+    );
     let received = phone.wait(|e| match e {
         NodeEvent::TransferCompleted {
             incoming: true,
@@ -194,6 +243,39 @@ fn pair_send_restart_and_reconnect() {
     assert_eq!(
         std::fs::read(phone.downloads().join("Album/raw/img.jpg")).unwrap(),
         photo
+    );
+    assert!(phone.node.peers()[0].auto_accept);
+
+    // Always-allowed: the next transfer arrives without a request...
+    let note = laptop_root.join("note.txt");
+    std::fs::write(&note, b"no prompt").unwrap();
+    laptop.node.send_paths(&phone_id, vec![note]).unwrap();
+    phone.wait(|e| match e {
+        NodeEvent::TransferRequest { .. } => panic!("should not ask again"),
+        NodeEvent::TransferCompleted { incoming: true, .. } => Some(()),
+        _ => None,
+    });
+
+    // ...but a risky file still asks.
+    let installer = laptop_root.join("setup.exe");
+    std::fs::write(&installer, b"MZ").unwrap();
+    laptop.node.send_paths(&phone_id, vec![installer]).unwrap();
+    let (risky_id, flagged) = phone.wait(|e| match e {
+        NodeEvent::TransferRequest {
+            transfer_id, items, ..
+        } => Some((transfer_id, items[0].risky)),
+        NodeEvent::TransferCompleted { incoming: true, .. } => {
+            panic!("risky file accepted silently")
+        }
+        _ => None,
+    });
+    assert!(flagged);
+    phone.node.respond_transfer(
+        risky_id,
+        Decision {
+            accept: false,
+            always: false,
+        },
     );
 
     // Restart both: identity and peers come back from disk, and the phone can

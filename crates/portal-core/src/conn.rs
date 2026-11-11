@@ -358,6 +358,7 @@ mod tests {
             static_pub: identity.static_public_bytes(),
             name: "peer".into(),
             paired_at: 0,
+            auto_accept: false,
             lan: vec![],
         }
     }

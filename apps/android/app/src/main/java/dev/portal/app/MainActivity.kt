@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     val state by PortalCore.state.collectAsState()
                     Home(state)
                     PairingDialog(state.pairing)
+                    state.requests.firstOrNull()?.let { RequestDialog(this@MainActivity, it) }
                 }
             }
         }
@@ -165,6 +166,13 @@ class MainActivity : ComponentActivity() {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(peer.name)
                             Text(peer.fingerprint, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                androidx.compose.material3.Switch(
+                                    checked = peer.autoAccept,
+                                    onCheckedChange = { PortalCore.setAutoAccept(peer, it) },
+                                )
+                                Text("  Always allow files", style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         TextButton(onClick = { PortalCore.forget(peer) }) { Text("Forget") }
                     }

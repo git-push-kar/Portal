@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use portal_core::engine::{ItemSource, ReceivedItem};
 use portal_core::keystore::{KeyStoreError, SecretProtector};
-use portal_core::node::{Node, NodeConfig, NodeEvent, NodeEvents, PeerInfo};
+use portal_core::node::{
+    Decision, Node, NodeConfig, NodeEvent, NodeEvents, OfferSummary, PeerInfo,
+};
 
 use crate::device::{FfiError, FfiPairingOffer, FfiSecretProtector};
 
@@ -16,6 +18,25 @@ pub struct FfiPeerInfo {
     pub device_id_hex: String,
     pub name: String,
     pub fingerprint: String,
+    /// "Always allow" files from this device.
+    pub auto_accept: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiOfferItem {
+    pub name: String,
+    pub size: u64,
+    pub risky: bool,
+}
+
+impl From<OfferSummary> for FfiOfferItem {
+    fn from(o: OfferSummary) -> Self {
+        Self {
+            name: o.name,
+            size: o.size,
+            risky: o.risky,
+        }
+    }
 }
 
 impl From<PeerInfo> for FfiPeerInfo {
@@ -24,6 +45,7 @@ impl From<PeerInfo> for FfiPeerInfo {
             device_id_hex: p.dev_id_hex,
             name: p.name,
             fingerprint: p.fingerprint,
+            auto_accept: p.auto_accept,
         }
     }
 }
@@ -64,6 +86,13 @@ pub enum FfiNodeEvent {
     TextReceived {
         peer: FfiPeerInfo,
         text: String,
+    },
+    /// Ask the user, then call `respond_transfer`.
+    TransferRequest {
+        transfer_id: u64,
+        peer: FfiPeerInfo,
+        items: Vec<FfiOfferItem>,
+        total_bytes: u64,
     },
     UrlReceived {
         peer: FfiPeerInfo,
@@ -107,6 +136,17 @@ impl From<NodeEvent> for FfiNodeEvent {
             NodeEvent::TextReceived { peer, text } => Self::TextReceived {
                 peer: peer.into(),
                 text,
+            },
+            NodeEvent::TransferRequest {
+                transfer_id,
+                peer,
+                items,
+                total_bytes,
+            } => Self::TransferRequest {
+                transfer_id,
+                peer: peer.into(),
+                items: items.into_iter().map(Into::into).collect(),
+                total_bytes,
             },
             NodeEvent::UrlReceived { peer, url } => Self::UrlReceived {
                 peer: peer.into(),
@@ -397,6 +437,17 @@ impl PortalNode {
         })
     }
 
+    /// Answers a TransferRequest. `always` also allows future files from
+    /// this device without asking (risky files still ask).
+    pub fn respond_transfer(&self, transfer_id: u64, accept: bool, always: bool) -> bool {
+        self.with(|n| Ok(n.respond_transfer(transfer_id, Decision { accept, always })))
+            .unwrap_or(false)
+    }
+
+    pub fn set_auto_accept(&self, device_id_hex: String, value: bool) -> Result<bool, FfiError> {
+        self.with(|n| n.set_auto_accept(&device_id_hex, value).map_err(node_err))
+    }
+
     pub fn confirm_pairing(&self, pairing_id: u64, accept: bool) -> bool {
         self.with(|n| Ok(n.confirm_pairing(pairing_id, accept)))
             .unwrap_or(false)
@@ -553,6 +604,14 @@ mod tests {
                 vec![Arc::new(MemSource(photo.clone()))],
             )
             .unwrap();
+        let request = wait(&wrx, |e| match e {
+            FfiNodeEvent::TransferRequest {
+                transfer_id, items, ..
+            } => Some((transfer_id, items)),
+            _ => None,
+        });
+        assert_eq!(request.1[0].name, "IMG_0001.jpg");
+        assert!(windows.respond_transfer(request.0, true, false));
         let items = wait(&wrx, |e| match e {
             FfiNodeEvent::TransferCompleted {
                 incoming: true,

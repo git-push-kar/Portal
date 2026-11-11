@@ -248,6 +248,19 @@ pub fn sanitize_offer(items: &[OfferItem]) -> Result<Vec<String>, TransferError>
         .collect()
 }
 
+/// Turns down an offer (the user declined, or nobody answered).
+pub fn decline<S: Read + Write>(
+    conn: &mut Connection<S>,
+    id: u64,
+    reason: &str,
+) -> Result<(), TransferError> {
+    conn.send(&Message::Reject {
+        id,
+        reason: crate::wire::truncate_utf8(reason, crate::wire::MAX_REASON_LEN),
+    })?;
+    Ok(())
+}
+
 /// Receives an already-read offer into `dest`. Call after deciding to accept.
 pub fn receive_items<S: Read + Write>(
     conn: &mut Connection<S>,
@@ -418,6 +431,7 @@ mod tests {
             static_pub: identity.static_public_bytes(),
             name: "peer".into(),
             paired_at: 0,
+            auto_accept: false,
             lan: vec![],
         }
     }

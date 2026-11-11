@@ -31,6 +31,10 @@ pub struct StoredPeer {
     /// Last LAN addresses the peer announced. Hints only; never trusted for
     /// authentication.
     pub lan: Vec<LanHint>,
+    /// Accept files from this device without asking ("Always allow").
+    /// Risky files still ask. Absent in records written before this field.
+    #[serde(default)]
+    pub auto_accept: bool,
 }
 
 impl StoredPeer {
@@ -138,6 +142,18 @@ impl PeerStore {
         Ok(())
     }
 
+    pub fn set_auto_accept(&self, dev_id: &[u8; 16], value: bool) -> Result<bool, PeerStoreError> {
+        let mut peers = self.lock();
+        let mut next = peers.clone();
+        let Some(peer) = next.iter_mut().find(|p| &p.dev_id == dev_id) else {
+            return Ok(false);
+        };
+        peer.auto_accept = value;
+        self.persist(&next)?;
+        *peers = next;
+        Ok(true)
+    }
+
     pub fn remove(&self, dev_id: &[u8; 16]) -> Result<bool, PeerStoreError> {
         let mut peers = self.lock();
         let mut next = peers.clone();
@@ -188,6 +204,7 @@ mod tests {
             static_pub: [n; 32],
             name: format!("Device {n}"),
             paired_at: 1,
+            auto_accept: false,
             lan: vec![LanHint {
                 ip: "10.0.0.2".into(),
                 port: 47100,
@@ -215,6 +232,15 @@ mod tests {
         assert_eq!(reopened.list().len(), 2);
         assert_eq!(reopened.get(&[1; 16]).unwrap().name, "Renamed");
         assert!(reopened.find_by_static(&[2; 32]).is_some());
+        assert!(!reopened.get(&[1; 16]).unwrap().auto_accept);
+        assert!(reopened.set_auto_accept(&[1; 16], true).unwrap());
+        assert!(
+            PeerStore::open(&dir, Arc::new(TestProtector))
+                .unwrap()
+                .get(&[1; 16])
+                .unwrap()
+                .auto_accept
+        );
         assert!(reopened.remove(&[2; 16]).unwrap());
         assert!(!reopened.remove(&[2; 16]).unwrap());
         assert_eq!(
@@ -225,6 +251,34 @@ mod tests {
             1
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn records_without_auto_accept_still_load() {
+        #[derive(serde::Serialize)]
+        struct OldPeer {
+            #[serde(with = "serde_bytes")]
+            dev_id: [u8; 16],
+            #[serde(with = "serde_bytes")]
+            static_pub: [u8; 32],
+            name: String,
+            paired_at: u64,
+            lan: Vec<LanHint>,
+        }
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &vec![OldPeer {
+                dev_id: [3; 16],
+                static_pub: [3; 32],
+                name: "old".into(),
+                paired_at: 1,
+                lan: vec![],
+            }],
+            &mut bytes,
+        )
+        .unwrap();
+        let peers: Vec<StoredPeer> = ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert!(!peers[0].auto_accept);
     }
 
     #[test]

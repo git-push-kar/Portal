@@ -49,11 +49,18 @@ function renderPeers() {
   const list = $("devices");
   list.replaceChildren();
   for (const peer of state.peers) {
+    const always = el("input", { type: "checkbox" });
+    always.checked = !!peer.autoAccept;
+    always.addEventListener("change", async () => {
+      await invoke("set_auto_accept", { peer: peer.id, value: always.checked });
+      peer.autoAccept = always.checked;
+    });
     list.append(
       el("li", {},
         el("div", {},
           el("div", { class: "name" }, peer.name),
-          el("div", { class: "mono muted small" }, peer.fingerprint)),
+          el("div", { class: "mono muted small" }, peer.fingerprint),
+          el("label", { class: "small muted always" }, always, "Always allow files")),
         el("button", { class: "small", title: "Remove this device", onclick: () => forget(peer) }, "Forget")));
   }
   $("no-devices").classList.toggle("hidden", state.peers.length > 0);
@@ -236,7 +243,8 @@ function onUrl(ev) {
 
 function onTransferStarted(ev) {
   const bar = el("progress", { max: "1", value: "0" });
-  const label = el("span", { class: "small muted" }, `0 of ${formatBytes(ev.total)}`);
+  const label = el("span", { class: "small muted" },
+    ev.incoming ? `0 of ${formatBytes(ev.total)}` : `Waiting for ${ev.peer.name} to accept…`);
   const item = el("li", {},
     meta(`${ev.incoming ? "Receiving" : "Sending"} ${ev.items} item(s) ${ev.incoming ? "from" : "to"} ${ev.peer.name}`),
     bar, label);

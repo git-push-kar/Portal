@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portal_core::keystore::{KeyStoreError, SecretProtector};
-use portal_core::node::{Node, NodeConfig, NodeError, NodeEvent, NodeEvents};
+use portal_core::node::{Decision, Node, NodeConfig, NodeError, NodeEvent, NodeEvents};
 use portal_relay::{Limits, Relay};
 
 struct XorProtector;
@@ -166,6 +166,17 @@ fn transfers_fall_back_to_the_relay() {
     send_with_retry(&laptop.node, &phone_id, "warm-up").unwrap();
     let before = relay.stats.splices.load(Ordering::Relaxed);
     laptop.node.send_paths(&phone_id, vec![file]).unwrap();
+    let request = wait(&phone.rx, |e| match e {
+        NodeEvent::TransferRequest { transfer_id, .. } => Some(transfer_id),
+        _ => None,
+    });
+    phone.node.respond_transfer(
+        request,
+        Decision {
+            accept: true,
+            always: false,
+        },
+    );
     let items = wait(&phone.rx, |e| match e {
         NodeEvent::TransferCompleted {
             incoming: true,

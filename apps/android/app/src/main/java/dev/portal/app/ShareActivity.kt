@@ -57,6 +57,7 @@ class ShareActivity : ComponentActivity() {
                     val state by PortalCore.state.collectAsState()
                     if (selected.value == null) selected.value = state.peers.firstOrNull()?.deviceIdHex
                     Screen(state)
+                    state.requests.firstOrNull()?.let { RequestDialog(this@ShareActivity, it) }
                 }
             }
         }
