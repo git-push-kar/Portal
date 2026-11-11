@@ -97,24 +97,62 @@ object TransferNotifications {
         Notifications.post(context, transferId(id), n)
     }
 
+    /**
+     * "Received" notification. It previews the first file (a PDF's first page,
+     * or an image/video thumbnail) and tapping it opens that file directly in
+     * the phone's viewer. Risky files never open on tap; several files get an
+     * extra action that opens the list in Portal.
+     */
     fun completed(context: Context, id: ULong, from: String, files: List<SavedFile>) {
         finished += id
         progressShown -= id
-        val open = PendingIntent.getActivity(
+        val openApp = PendingIntent.getActivity(
             context, transferId(id), Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val first = files.firstOrNull { it.uri != null && !it.risky }
+        val mime = first?.uri?.let { runCatching { context.contentResolver.getType(it) }.getOrNull() }
+        val openFile = first?.uri?.let { uri ->
+            val view = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime ?: "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Let the user pick a viewer if none is set as default.
+            val chooser = Intent.createChooser(view, "Open ${first.name}")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            PendingIntent.getActivity(
+                context, transferId(id) + 1,
+                if (view.resolveActivity(context.packageManager) != null) view else chooser,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
+        val preview = first?.uri?.let { Previews.load(context, it, mime) }
+
         val names = files.take(5).joinToString("\n") { it.name }
-        val n = NotificationCompat.Builder(context, Notifications.CHANNEL_RECEIVED)
+        val builder = NotificationCompat.Builder(context, Notifications.CHANNEL_RECEIVED)
             .setSmallIcon(R.drawable.ic_portal)
             .setColor(0xFF7C4DFF.toInt())
-            .setContentTitle("Received ${files.size} file${if (files.size == 1) "" else "s"} from $from")
-            .setContentText(files.firstOrNull()?.name ?: "")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$names\nSaved in Downloads/Portal"))
-            .setContentIntent(open)
+            .setContentTitle(
+                if (files.size == 1) files[0].name else "Received ${files.size} files",
+            )
+            .setContentText(
+                if (files.size == 1) "from $from · tap to open" else "from $from · tap to open ${first?.name ?: "them"}",
+            )
+            .setContentIntent(openFile ?: openApp)
             .setAutoCancel(true)
-            .build()
-        Notifications.post(context, transferId(id), n)
+        if (preview != null) {
+            builder.setLargeIcon(preview)
+                .setStyle(
+                    NotificationCompat.BigPictureStyle()
+                        .bigPicture(preview)
+                        .bigLargeIcon(null as android.graphics.Bitmap?)
+                        .setSummaryText("from $from"),
+                )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText("$names\nSaved in Downloads/Portal"))
+        }
+        if (openFile != null) builder.addAction(0, "Open", openFile)
+        if (files.size > 1 || openFile == null) builder.addAction(0, "Show in Portal", openApp)
+        Notifications.post(context, transferId(id), builder.build())
     }
 
     fun failed(context: Context, id: ULong) {
