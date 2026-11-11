@@ -23,6 +23,20 @@ A Tauri 2 app around the shared Rust node.
 - Listens on TCP 47100. Windows Firewall may ask for permission on first run.
 - Optional relay: `PORTAL_RELAY=host:port` or `%LOCALAPPDATA%\Portal\relay.txt`.
 
+## Install (runs without opening it)
+
+```powershell
+./scripts/install-windows.ps1     # from the repository root
+```
+
+Installs to `%LOCALAPPDATA%\Programs\Portal` for the current user (no admin),
+adds a Start menu shortcut, and starts Portal at every sign-in hidden in the
+tray, so the drag gate and receiving always work without opening the app.
+Even when run without the installer, the first run turns on Start with
+Windows (switch it off from the tray menu). Only one Portal runs at a time;
+opening it again shows the running one. `scripts/uninstall-windows.ps1`
+removes it (`-RemoveData` also deletes pairings).
+
 ## Build and run
 
 ```powershell

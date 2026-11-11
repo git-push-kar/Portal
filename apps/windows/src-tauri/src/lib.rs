@@ -395,11 +395,27 @@ fn open_url(url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // One Portal per user: launching it again (Start menu, or the exe)
+        // just brings the running one to the front.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == tray::HIDDEN_FLAG) {
+                tray::show_main(app);
+            }
+        }))
         .manage(toast::ToastState::default())
         .setup(|app| {
             let data = env_dir("LOCALAPPDATA", ".").join("Portal");
             let downloads = env_dir("USERPROFILE", ".").join("Downloads").join("Portal");
             let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+            // Portal should keep working without being opened: the first run
+            // turns on Start with Windows (hidden, in the tray). If the user
+            // turns it off later, it stays off.
+            let first_run_marker = data.join("autostart-initialized");
+            if !first_run_marker.exists() {
+                let _ = std::fs::create_dir_all(&data);
+                tray::set_autostart(true);
+                let _ = std::fs::write(&first_run_marker, b"1");
+            }
             let mut config = NodeConfig::new(data.clone(), downloads.clone(), &name);
             // Optional relay for when LAN is unavailable: PORTAL_RELAY or a
             // one-line `relay.txt` (host:port) next to the identity.
