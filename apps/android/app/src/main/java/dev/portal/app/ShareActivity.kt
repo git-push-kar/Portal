@@ -48,14 +48,26 @@ class ShareActivity : ComponentActivity() {
     private val sending = mutableStateOf(false)
     private val transferId = mutableStateOf<ULong?>(null)
 
+    /** Set when the user picked a computer straight from the share sheet. */
+    private var directPeer: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         items.value = ShareIntentParser.parse(intent, contentResolver)
+        directPeer = DirectShare.peerFrom(intent)
+        directPeer?.let { selected.value = it }
         PortalCore.startAsync(this)
 
         setContent {
             PortalTheme {
                 val state by PortalCore.state.collectAsState()
+                // Direct Share already named the device: send right away.
+                if (directPeer != null && state.ready && state.peers.any { it.deviceIdHex == directPeer } &&
+                    !sending.value && transferId.value == null && status.value == null && items.value.isNotEmpty()
+                ) {
+                    directPeer = null
+                    send()
+                }
                 if (selected.value == null) {
                     selected.value = PortalCore.preferredPeer()?.deviceIdHex ?: state.peers.firstOrNull()?.deviceIdHex
                 }
@@ -71,6 +83,8 @@ class ShareActivity : ComponentActivity() {
         items.value = ShareIntentParser.parse(intent, contentResolver)
         status.value = null
         transferId.value = null
+        directPeer = DirectShare.peerFrom(intent)
+        directPeer?.let { selected.value = it }
     }
 
     @Composable

@@ -35,8 +35,14 @@ by what was built.
 Limits found while testing:
 
 - Android routes drags to other apps only when the source app starts a
-  global drag; many apps do not. Share and “Send files…” remain the reliable
-  path. Files dragged into the phone gate also need the source's read grant.
+  global drag; many apps do not. WhatsApp's phone app does not, so its chats
+  and media cannot be dragged into the phone gate. For those apps the share
+  sheet is the path, and each paired computer is a Direct Share target at the
+  top of it: one tap sends, with no extra Portal screen.
+- Files dragged into the phone gate (from apps that do start global drags,
+  e.g. Files, Photos and Chrome in split screen, Samsung DeX) are received by
+  a transparent Activity that takes the drag's read permission and copies the
+  files before sending. App icons/shortcuts are ignored.
 - The Windows gate shows faintly for any left-button drag (for example text
   selection), because Windows has no “drag started” event. It never reads
   anything until something is dropped into it.

@@ -80,6 +80,15 @@ class DragProbeActivity : ComponentActivity() {
 
                         HorizontalDivider()
 
+                        OutlinedButton(onClick = {
+                            // The real Android share sheet, as WhatsApp and other apps open it.
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, "Sent from the share sheet in one tap")
+                            startActivity(Intent.createChooser(send, null))
+                        }) {
+                            Text("Open the Android share sheet")
+                        }
+
                         OutlinedButton(onClick = { GatePreview.show(this@DragProbeActivity) }) {
                             Text("Preview the portal gate")
                         }

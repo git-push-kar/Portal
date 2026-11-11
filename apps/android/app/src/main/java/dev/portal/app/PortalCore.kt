@@ -101,6 +101,7 @@ object PortalCore {
             )
             node = started
             GateDrop.cleanOutgoing(appContext)
+            DirectShare.publish(appContext, started.peers())
             _state.update {
                 it.copy(
                     ready = true,
@@ -160,6 +161,7 @@ object PortalCore {
         val n = node ?: return
         runCatching { n.forgetPeer(peer.deviceIdHex) }
         _state.update { it.copy(peers = n.peers()) }
+        if (::appContext.isInitialized) DirectShare.publish(appContext, n.peers())
     }
 
     fun dismissInbox(item: InboxItem) = _state.update { it.copy(inbox = it.inbox - item) }
@@ -244,8 +246,11 @@ object PortalCore {
             when (event) {
                 is FfiNodeEvent.PairingCode ->
                     _state.update { it.copy(pairing = PairingUi.Code(event.pairingId, event.sas)) }
-                is FfiNodeEvent.Paired -> _state.update {
-                    it.copy(pairing = PairingUi.Done(event.peer), peers = node?.peers() ?: it.peers)
+                is FfiNodeEvent.Paired -> {
+                    _state.update {
+                        it.copy(pairing = PairingUi.Done(event.peer), peers = node?.peers() ?: it.peers)
+                    }
+                    DirectShare.publish(appContext, _state.value.peers)
                 }
                 is FfiNodeEvent.PairingFailed ->
                     _state.update { it.copy(pairing = PairingUi.Failed(event.reason)) }
