@@ -34,6 +34,22 @@ use crate::replay::ReplayCache;
 use crate::wire::{Message, WIRE_VERSION};
 
 pub const DEFAULT_PORT: u16 = 47100;
+/// QR codes carry `portal://pair/<code>` so a phone's camera app can hand
+/// them to Portal; the bare code is accepted too.
+pub const PAIR_LINK_PREFIX: &str = "portal://pair/";
+
+pub fn pairing_link(code: &str) -> String {
+    format!("{PAIR_LINK_PREFIX}{code}")
+}
+
+/// Extracts the pairing code from a link or returns the trimmed input.
+pub fn strip_pair_link(input: &str) -> &str {
+    let trimmed = input.trim();
+    trimmed
+        .strip_prefix(PAIR_LINK_PREFIX)
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PAIRING_IO_TIMEOUT: Duration = Duration::from_secs(PAIRING_TTL_SECS + 30);
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(60);
@@ -51,6 +67,8 @@ pub struct NodeConfig {
     pub bind_addr: IpAddr,
     /// Addresses to advertise in QR codes and hellos. Empty: auto-detect.
     pub advertise: Vec<IpAddr>,
+    /// Optional relay (`host:port`) used when no LAN path works.
+    pub relay: Option<String>,
 }
 
 impl NodeConfig {
@@ -62,6 +80,7 @@ impl NodeConfig {
             listen_port: DEFAULT_PORT,
             bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             advertise: Vec::new(),
+            relay: None,
         }
     }
 }
@@ -171,6 +190,10 @@ struct Inner {
     next_id: AtomicU64,
     port: u16,
     shutdown: AtomicBool,
+    /// Bumped whenever the peer list changes, so the relay registration
+    /// can be refreshed.
+    peers_generation: AtomicU64,
+    relay_control: Mutex<Option<TcpStream>>,
 }
 
 pub struct Node {
@@ -232,7 +255,16 @@ impl Node {
             next_id: AtomicU64::new(1),
             port,
             shutdown: AtomicBool::new(false),
+            peers_generation: AtomicU64::new(0),
+            relay_control: Mutex::new(None),
         });
+        if inner.config.relay.is_some() {
+            let relay_inner = inner.clone();
+            thread::Builder::new()
+                .name("portal-relay".into())
+                .spawn(move || relay_loop(relay_inner))
+                .map_err(|e| NodeError::Network(e.to_string()))?;
+        }
         let accept_inner = inner.clone();
         let handle = thread::Builder::new()
             .name("portal-listener".into())
@@ -266,10 +298,13 @@ impl Node {
 
     pub fn forget_peer(&self, dev_id_hex: &str) -> Result<bool, NodeError> {
         let dev_id = parse_dev_id(dev_id_hex)?;
-        self.inner
+        let removed = self
+            .inner
             .peers
             .remove(&dev_id)
-            .map_err(|e| NodeError::Storage(e.to_string()))
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+        self.inner.peers_generation.fetch_add(1, Ordering::SeqCst);
+        Ok(removed)
     }
 
     /// Creates a single-use QR payload pointing at this node's listener.
@@ -300,7 +335,7 @@ impl Node {
     /// subsequent [`NodeEvent::PairingCode`] / `Paired` / `PairingFailed`.
     pub fn pair_with_qr(&self, qr_text: &str) -> Result<u64, NodeError> {
         let now = now_unix();
-        let qr = PairingQr::from_base64url(qr_text.trim(), now)
+        let qr = PairingQr::from_base64url(strip_pair_link(qr_text), now)
             .map_err(|e| NodeError::Pairing(e.to_string()))?;
         if qr.hints.lan.is_empty() {
             return Err(NodeError::Pairing("the code has no network address".into()));
@@ -419,6 +454,9 @@ impl Node {
 
     pub fn shutdown(&mut self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
+        if let Some(control) = lock(&self.inner.relay_control).take() {
+            let _ = control.shutdown(std::net::Shutdown::Both);
+        }
         if let Some(handle) = self.listener.take() {
             let _ = handle.join();
         }
@@ -470,6 +508,70 @@ fn connect_any(hints: &[LanHint]) -> Option<TcpStream> {
     })
 }
 
+/// Keeps a registration on the relay for all paired peers and accepts knocks.
+/// Re-registers when peers change, when mailbox IDs rotate, or on errors.
+fn relay_loop(inner: Arc<Inner>) {
+    const REFRESH: Duration = Duration::from_secs(20 * 60);
+    let relay = inner.config.relay.clone().unwrap_or_default();
+    let mut backoff = Duration::from_secs(1);
+    while !inner.shutdown.load(Ordering::SeqCst) {
+        let peers = inner.peers.list();
+        if peers.is_empty() {
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        let generation = inner.peers_generation.load(Ordering::SeqCst);
+        let mailboxes = crate::relay::listen_mailboxes(&inner.identity, &peers, now_unix());
+        let mut listening = match crate::relay::Listening::open(&relay, &mailboxes, CONNECT_TIMEOUT)
+        {
+            Ok(l) => l,
+            Err(_) => {
+                thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+                continue;
+            }
+        };
+        backoff = Duration::from_secs(1);
+        *lock(&inner.relay_control) = listening.try_clone_stream().ok();
+        // Short read timeout so peer-list changes are noticed promptly.
+        listening.set_poll_interval(Duration::from_secs(2));
+        let registered = std::time::Instant::now();
+        loop {
+            if inner.shutdown.load(Ordering::SeqCst)
+                || inner.peers_generation.load(Ordering::SeqCst) != generation
+                || registered.elapsed() > REFRESH
+            {
+                break;
+            }
+            match listening.next_event() {
+                Ok(Some((_, ticket))) => {
+                    let inner = inner.clone();
+                    let relay = relay.clone();
+                    thread::spawn(move || {
+                        if let Ok(stream) =
+                            crate::relay::accept_via(&relay, &ticket, CONNECT_TIMEOUT)
+                        {
+                            inner.handle_incoming(stream, None);
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    if listening.silent_for() > Duration::from_secs(90) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        listening.shutdown();
+        lock(&inner.relay_control).take();
+    }
+}
+
 fn accept_loop(inner: Arc<Inner>, listener: TcpListener) {
     while !inner.shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -478,7 +580,7 @@ fn accept_loop(inner: Arc<Inner>, listener: TcpListener) {
                 thread::spawn(move || {
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_nodelay(true);
-                    inner.handle_incoming(stream, addr);
+                    inner.handle_incoming(stream, Some(addr));
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -569,13 +671,28 @@ impl Inner {
     }
 
     fn connect(&self, peer: &StoredPeer) -> Result<Connection<TcpStream>, NodeError> {
-        let mut stream = connect_any(&peer.lan).ok_or(NodeError::Unreachable)?;
+        let (mut stream, seen) = match connect_any(&peer.lan) {
+            Some(stream) => {
+                let seen = stream.peer_addr().ok().map(|a| a.ip());
+                (stream, seen)
+            }
+            None => (self.connect_relay(peer)?, None),
+        };
         stream.set_read_timeout(Some(SESSION_IO_TIMEOUT)).ok();
-        let seen = stream.peer_addr().ok().map(|a| a.ip());
         write_preface(&mut stream, Mode::Session)?;
         let mut conn = session_initiator(stream, &self.identity, peer)?;
         self.exchange_hello(&mut conn, true, seen)?;
         Ok(conn)
+    }
+
+    /// Reaches a peer through the relay, if one is configured.
+    fn connect_relay(&self, peer: &StoredPeer) -> Result<TcpStream, NodeError> {
+        let relay = self.config.relay.as_deref().ok_or(NodeError::Unreachable)?;
+        let mailbox = crate::relay::connect_mailbox(&self.identity, peer, now_unix());
+        crate::relay::connect_via(relay, &mailbox, CONNECT_TIMEOUT).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => NodeError::Unreachable,
+            _ => NodeError::Network(format!("relay: {e}")),
+        })
     }
 
     /// Shared by both pairing roles after the transport is connected.
@@ -623,6 +740,7 @@ impl Inner {
         self.peers
             .upsert(peer.clone())
             .map_err(|e| NodeError::Storage(e.to_string()))?;
+        self.peers_generation.fetch_add(1, Ordering::SeqCst);
         // Learn the peer's listener so either side can start later sessions.
         // The QR displayer speaks first.
         self.exchange_hello(&mut conn, displayed_qr, seen)?;
@@ -640,13 +758,17 @@ impl Inner {
         });
     }
 
-    fn handle_incoming(self: &Arc<Self>, mut stream: TcpStream, addr: SocketAddr) {
+    fn handle_incoming(self: &Arc<Self>, mut stream: TcpStream, addr: Option<SocketAddr>) {
         stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
         let Ok(mode) = read_preface(&mut stream) else {
             return;
         };
         match mode {
             Mode::Pairing => {
+                // Pairing requires the QR's LAN path; never over the relay.
+                if addr.is_none() {
+                    return;
+                }
                 let Some(qr) = lock(&self.pending_offer).take() else {
                     return;
                 };
@@ -665,7 +787,7 @@ impl Inner {
                     return;
                 };
                 if self
-                    .exchange_hello(&mut conn, false, Some(addr.ip()))
+                    .exchange_hello(&mut conn, false, addr.map(|a| a.ip()))
                     .is_err()
                 {
                     return;
@@ -767,5 +889,17 @@ impl Inner {
             },
         });
         keep_going
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_links_round_trip() {
+        assert_eq!(strip_pair_link(&pairing_link("abc_-9")), "abc_-9");
+        assert_eq!(strip_pair_link("  abc  "), "abc");
+        assert_eq!(strip_pair_link("portal://pair/abc/"), "abc");
     }
 }
