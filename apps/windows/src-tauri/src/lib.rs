@@ -8,6 +8,7 @@
 
 mod gate;
 mod toast;
+mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -426,9 +427,25 @@ pub fn run() {
                 downloads,
                 target,
             });
+            tray::install(app.handle())?;
+            // Started from the Run entry: stay in the tray until opened.
+            if std::env::args().any(|a| a == tray::HIDDEN_FLAG) {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Closing the main window hides it to the tray; Portal keeps
+            // receiving. Quit from the tray menu.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
+            }
             if let WindowEvent::DragDrop(drop) = event {
                 let payload = match drop {
                     DragDropEvent::Enter { .. } => json!({ "type": "enter" }),

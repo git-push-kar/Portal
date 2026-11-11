@@ -413,5 +413,6 @@ listen("portal-drag", ({ payload: ev }) => {
 });
 
 $("open-downloads").addEventListener("click", () => invoke("open_downloads"));
+listen("tray-pair", () => startPairing());
 
 refresh().catch((e) => setStatus(`Portal could not start: ${e}`, "error"));

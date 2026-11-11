@@ -36,9 +36,13 @@ MSVC Build Tools or a MinGW-w64 with binutils 2.30+ first on `PATH`.
 The UI is plain HTML/CSS/JS in `../ui` with a strict CSP and no build step.
 All peer-supplied strings are inserted as text, never as markup.
 
+- **Tray:** closing the window hides Portal to the tray; it keeps receiving.
+  Tray menu: Open Portal, Pair a phone, Start with Windows, Quit. Start with
+  Windows adds a per-user Run entry that launches `--hidden` (tray only).
+
 ## Not done yet
 
-- Tray icon, notifications, start-on-login, settings UI
+- Settings UI
 - Interactive cross-app and elevated-source (UIPI) drag verification
   ([docs/spikes/R2-windows-drag.md](../../docs/spikes/R2-windows-drag.md))
 - Installer and code signing
