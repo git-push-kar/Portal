@@ -62,6 +62,15 @@
             android:label="Drag probe" />
 
         <service
+            android:name=".PortalService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <receiver
+            android:name=".CopyReceiver"
+            android:exported="false" />
+
+        <service
             android:name=".DragProbeService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"

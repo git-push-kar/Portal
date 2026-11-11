@@ -1,0 +1,121 @@
+package dev.portal.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+
+/**
+ * Keeps the node listening while Portal is in the background and hosts the
+ * drag gate overlay. Runs as a connected-device foreground service with a
+ * low-priority, always-visible notification.
+ */
+class PortalService : Service() {
+    private var gate: GateOverlay? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Notifications.ensureChannels(this)
+        ServiceCompat.startForeground(
+            this,
+            Notifications.ID_SERVICE,
+            serviceNotification(),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
+        )
+        PortalCore.start(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> refreshGate()
+        }
+        return START_STICKY
+    }
+
+    private fun refreshGate() {
+        if (gate == null) gate = GateOverlay(this)
+        gate?.attach()
+    }
+
+    override fun onDestroy() {
+        gate?.detach()
+        gate = null
+        super.onDestroy()
+    }
+
+    private fun serviceNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, PortalService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, Notifications.CHANNEL_SERVICE)
+            .setSmallIcon(R.drawable.ic_portal)
+            .setContentTitle("Portal is open")
+            .setContentText("Drag anything to the top of the screen to send it")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .addAction(0, "Close portal", stop)
+            .build()
+    }
+
+    companion object {
+        const val ACTION_STOP = "dev.portal.app.STOP"
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(context, Intent(context, PortalService::class.java))
+        }
+    }
+}
+
+/** Notification channels and the "received" notifications. */
+object Notifications {
+    const val CHANNEL_SERVICE = "portal.service"
+    const val CHANNEL_RECEIVED = "portal.received"
+    const val CHANNEL_REQUESTS = "portal.requests"
+    const val CHANNEL_PROGRESS = "portal.progress"
+    const val ID_SERVICE = 1
+
+    fun ensureChannels(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_SERVICE, "Portal running", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Shown while Portal can receive and the drag gate is active"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_RECEIVED, "Received items", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Text, links, and files that arrive through the portal"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_REQUESTS, "Incoming file requests", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Ask before accepting files from a paired device"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_PROGRESS, "Transfers in progress", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Progress of files coming through the portal"
+            },
+        )
+    }
+}

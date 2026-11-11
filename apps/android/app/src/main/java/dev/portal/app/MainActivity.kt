@@ -1,6 +1,10 @@
 package dev.portal.app
 
+import android.Manifest
 import android.content.ClipData
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
@@ -57,10 +61,22 @@ class MainActivity : ComponentActivity() {
         startActivity(send)
     }
 
+    private val gateEnabled = mutableStateOf(false)
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { PortalService.start(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PortalCore.start(this)
         readPairLink(intent)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            PortalService.start(this)
+        }
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -70,6 +86,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        gateEnabled.value = Settings.canDrawOverlays(this)
+        // Re-attach the gate if the overlay permission was just granted.
+        if (gateEnabled.value) PortalService.start(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -151,6 +174,21 @@ class MainActivity : ComponentActivity() {
                         "Or use Share → “Send with Portal” from any app.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+
+            if (state.peers.isNotEmpty()) {
+                Section("Drag to send") {
+                    if (gateEnabled.value) {
+                        Text("The portal gate is on. Drag a link, text, or file to the top of the screen and drop it into the portal.")
+                    } else {
+                        Text("Allow Portal to appear over other apps to drop links and text into a portal at the top of the screen.")
+                        OutlinedButton(onClick = {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                            )
+                        }) { Text("Turn on the portal gate") }
+                    }
                 }
             }
 

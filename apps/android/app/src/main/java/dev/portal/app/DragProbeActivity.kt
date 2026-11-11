@@ -80,6 +80,34 @@ class DragProbeActivity : ComponentActivity() {
 
                         HorizontalDivider()
 
+                        OutlinedButton(onClick = { GatePreview.show(this@DragProbeActivity) }) {
+                            Text("Preview the portal gate")
+                        }
+
+                        Text("Drag source for testing", style = MaterialTheme.typography.titleMedium)
+                        Text("Long-press and drag this link to the top of the screen. It starts a global drag, like Chrome does.")
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = { ctx ->
+                                android.widget.TextView(ctx).apply {
+                                    text = TEST_LINK
+                                    textSize = 18f
+                                    setPadding(32, 32, 32, 32)
+                                    setBackgroundColor(0x227C4DFF)
+                                    contentDescription = "drag test link"
+                                    setOnLongClickListener { v ->
+                                        v.startDragAndDrop(
+                                            android.content.ClipData.newPlainText("link", TEST_LINK),
+                                            android.view.View.DragShadowBuilder(v),
+                                            null,
+                                            android.view.View.DRAG_FLAG_GLOBAL,
+                                        )
+                                    }
+                                }
+                            },
+                        )
+
+                        HorizontalDivider()
+
                         Text("Manual test", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Start the probe, open Files or Photos, long-press an item, drag it to the right edge, " +
@@ -117,3 +145,5 @@ class DragProbeActivity : ComponentActivity() {
         serviceRunning.value = true
     }
 }
+
+private const val TEST_LINK = "https://example.com/through-the-portal"

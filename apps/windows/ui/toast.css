@@ -1,0 +1,124 @@
+/* Portal pop-up notifications: cards that emerge from a glowing ring. */
+:root {
+  --void: #0b0716;
+  --card: rgba(20, 12, 40, 0.94);
+  --text: #f1edff;
+  --muted: #a99bd6;
+  --violet: #7c4dff;
+  --cyan: #4de8ff;
+  --danger: #ff4d6d;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.stack {
+  list-style: none;
+  margin: 0;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.toast {
+  position: relative;
+  background: var(--card);
+  border-radius: 16px;
+  padding: 14px 14px 12px 64px;
+  border: 1px solid rgba(124, 77, 255, 0.45);
+  box-shadow: 0 0 0 1px rgba(77, 232, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.55),
+    0 0 26px rgba(124, 77, 255, 0.35);
+  animation: emerge 380ms cubic-bezier(0.2, 0.9, 0.2, 1.2);
+  overflow: hidden;
+}
+
+.toast.leaving { animation: vanish 260ms ease-in forwards; }
+
+/* The ring the content came through. */
+.ring {
+  position: absolute;
+  left: 12px;
+  top: 14px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #12052e 0 40%, var(--violet) 70%, transparent 72%);
+  box-shadow: 0 0 14px var(--violet), inset 0 0 10px var(--cyan);
+}
+.ring::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--cyan);
+  border-left-color: rgba(77, 232, 255, 0.4);
+  animation: spin 1.6s linear infinite;
+}
+.toast.failed .ring { background: radial-gradient(circle, #2a0610 0 40%, var(--danger) 70%, transparent 72%); box-shadow: 0 0 14px var(--danger); }
+
+.title { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+.title .close { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.from { color: var(--muted); font-size: 12px; margin-top: 1px; }
+.body {
+  margin-top: 8px;
+  max-height: 84px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.body.link { color: var(--cyan); font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+
+.actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+button.act {
+  font: inherit;
+  color: var(--text);
+  background: rgba(124, 77, 255, 0.18);
+  border: 1px solid rgba(124, 77, 255, 0.6);
+  border-radius: 999px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+button.act:hover { background: rgba(124, 77, 255, 0.35); }
+button.act.primary { background: linear-gradient(90deg, var(--violet), #5a7dff); border-color: transparent; font-weight: 600; }
+button.act.danger { border-color: rgba(255, 77, 109, 0.7); background: rgba(255, 77, 109, 0.12); }
+label.always { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+.bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); margin-top: 10px; overflow: hidden; }
+.bar > div {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--violet), var(--cyan));
+  box-shadow: 0 0 8px var(--cyan);
+  transition: width 150ms linear;
+}
+.meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+.files { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.files li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .warn { color: var(--danger); }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes emerge {
+  from { opacity: 0; transform: scale(0.6) translateY(20px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes vanish {
+  to { opacity: 0; transform: scale(0.7); filter: blur(6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast, .toast.leaving, .ring::after { animation: none; }
+}

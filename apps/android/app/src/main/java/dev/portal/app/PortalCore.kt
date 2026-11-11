@@ -131,6 +131,42 @@ object PortalCore {
 
     fun dismissInbox(item: InboxItem) = _state.update { it.copy(inbox = it.inbox - item) }
 
+    private const val PREFS = "portal"
+    private const val KEY_PREFERRED = "preferred_peer"
+
+    /** The device the gate and quick sends target: last chosen, else first. */
+    fun preferredPeer(): FfiPeerInfo? {
+        val peers = _state.value.peers
+        if (!::appContext.isInitialized) return peers.firstOrNull()
+        val id = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PREFERRED, null)
+        return peers.firstOrNull { it.deviceIdHex == id } ?: peers.firstOrNull()
+    }
+
+    fun setPreferredPeer(id: String) {
+        if (!::appContext.isInitialized) return
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PREFERRED, id).apply()
+    }
+
+    /**
+     * Sends items dropped on the gate to the preferred device. Blocking;
+     * call from a background thread.
+     */
+    fun sendDropped(context: Context, items: List<SharedItem>): Result<Unit> = runCatching {
+        val n = node ?: error("Portal is not running")
+        val peer = preferredPeer() ?: error("Pair a computer first")
+        items.forEach { item ->
+            when (item) {
+                is SharedItem.Text -> n.sendText(peer.deviceIdHex, item.text)
+                is SharedItem.Link -> n.sendText(peer.deviceIdHex, item.url)
+                is SharedItem.Content -> {}
+            }
+        }
+        val files = items.filterIsInstance<SharedItem.Content>()
+        if (files.isNotEmpty()) {
+            n.sendItems(peer.deviceIdHex, files.map { ContentUriSource(context.contentResolver, it) })
+        }
+    }
+
     private fun deviceName(context: Context): String =
         Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             ?: "${Build.MANUFACTURER} ${Build.MODEL}"

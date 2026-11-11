@@ -148,6 +148,7 @@ class ShareActivity : ComponentActivity() {
     private fun send() {
         val node = PortalCore.node() ?: return
         val peer = selected.value ?: return
+        PortalCore.setPreferredPeer(peer)
         val list = items.value
         sending.value = true
         status.value = null

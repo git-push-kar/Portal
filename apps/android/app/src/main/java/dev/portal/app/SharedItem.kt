@@ -58,8 +58,7 @@ object ShareIntentParser {
                 ?: intent.clipData?.firstText()
             if (!text.isNullOrBlank()) {
                 val bounded = text.take(MAX_TEXT_CHARS)
-                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-                items += asLink(bounded) ?: SharedItem.Text(bounded, subject)
+                items += classifyText(bounded, intent.getStringExtra(Intent.EXTRA_SUBJECT))
             }
         }
         return items
@@ -93,6 +92,12 @@ object ShareIntentParser {
             sizeBytes = size?.takeIf { it >= 0 },
             mimeType = mime,
         )
+    }
+
+    /** A single http(s) URL becomes a link; anything else is text. */
+    fun classifyText(text: String, subject: String?): SharedItem {
+        val bounded = text.take(MAX_TEXT_CHARS)
+        return asLink(bounded) ?: SharedItem.Text(bounded, subject)
     }
 
     private fun fallbackName(uri: Uri, mime: String?): String {

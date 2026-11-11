@@ -6,6 +6,8 @@
 //! - Files dropped on the window arrive through Tauri's native OLE drop target
 //!   (WindowEvent::DragDrop) and are sent to the chosen paired device.
 
+mod toast;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -80,7 +82,12 @@ struct Emit(AppHandle);
 
 impl NodeEvents for Emit {
     fn on_event(&self, event: NodeEvent) {
-        let _ = self.0.emit("portal", event_json(&event));
+        let payload = event_json(&event);
+        // Text and links pop out of the portal as notifications with Copy.
+        if matches!(event, NodeEvent::TextReceived { .. } | NodeEvent::UrlReceived { .. }) {
+            toast::notify(&self.0, payload.clone());
+        }
+        let _ = self.0.emit("portal", payload);
     }
 }
 
@@ -208,6 +215,7 @@ fn open_url(url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(toast::ToastState::default())
         .setup(|app| {
             let data = env_dir("LOCALAPPDATA", ".").join("Portal");
             let downloads = env_dir("USERPROFILE", ".").join("Downloads").join("Portal");
@@ -257,7 +265,11 @@ pub fn run() {
             send_paths,
             reveal,
             open_downloads,
-            open_url
+            open_url,
+            toast::toast_ready,
+            toast::toast_resize,
+            toast::toast_hide,
+            toast::copy_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portal");
