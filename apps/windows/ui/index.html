@@ -50,7 +50,10 @@
 
           <form class="compose" id="compose">
             <textarea id="text" rows="2" placeholder="Type or paste text or a link…" maxlength="49152"></textarea>
-            <button class="primary" type="submit" id="send-text">Send</button>
+            <div class="compose-actions">
+              <button class="primary" type="submit" id="send-text">Send</button>
+              <button type="button" id="send-clipboard" title="Send what you copied (Ctrl+V anywhere in this window)">Send clipboard</button>
+            </div>
           </form>
           <div class="muted small" id="send-status" role="status"></div>
         </section>

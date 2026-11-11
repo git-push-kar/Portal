@@ -38,7 +38,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+png = "0.17"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 # The gate renders its portal in Rust every frame; keep debug builds fast

@@ -267,6 +267,84 @@ fn send_paths(portal: State<'_, Portal>, peer: String, paths: Vec<String>) -> Re
         .map_err(|e| e.to_string())
 }
 
+/// What `send_clipboard` found and sent, for the UI.
+fn clipboard_payload() -> Result<Clip, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    // Files copied in Explorer come first: they are what the user means.
+    if let Ok(files) = clipboard.get().file_list() {
+        if !files.is_empty() {
+            return Ok(Clip::Files(files));
+        }
+    }
+    if let Ok(image) = clipboard.get_image() {
+        return Ok(Clip::Image(image_to_png(&image)?));
+    }
+    match clipboard.get_text() {
+        Ok(text) if !text.trim().is_empty() => Ok(Clip::Text(text)),
+        _ => Err("The clipboard is empty or holds something Portal cannot send".into()),
+    }
+}
+
+enum Clip {
+    Files(Vec<PathBuf>),
+    Image(PathBuf),
+    Text(String),
+}
+
+/// Saves a clipboard image as a PNG in %TEMP%\Portal so it can be sent as a file.
+fn image_to_png(image: &arboard::ImageData) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("Portal");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("Clipboard image {stamp}.png"));
+    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(
+        std::io::BufWriter::new(file),
+        image.width as u32,
+        image.height as u32,
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut w| w.write_image_data(&image.bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Sends whatever is on the clipboard: copied files, an image (as PNG), or
+/// text/links. Returns a short description for the UI.
+#[tauri::command]
+async fn send_clipboard(portal: State<'_, Portal>, peer: String) -> Result<Value, String> {
+    let node = portal.node.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match clipboard_payload()? {
+            Clip::Files(files) => {
+                let names: Vec<String> = files
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect();
+                node.send_paths(&peer, files).map_err(|e| e.to_string())?;
+                Ok(json!({ "kind": "files", "names": names }))
+            }
+            Clip::Image(path) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                node.send_paths(&peer, vec![path]).map_err(|e| e.to_string())?;
+                Ok(json!({ "kind": "image", "names": [name] }))
+            }
+            Clip::Text(text) => {
+                node.send_text(&peer, &text).map_err(|e| e.to_string())?;
+                Ok(json!({ "kind": "text", "names": [text.chars().take(40).collect::<String>()] }))
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Shows a received file in Explorer. Never executes or opens the file.
 #[tauri::command]
 fn reveal(portal: State<'_, Portal>, path: String) -> Result<(), String> {
@@ -382,6 +460,7 @@ pub fn run() {
             open_downloads,
             open_url,
             set_target,
+            send_clipboard,
             respond_transfer,
             set_auto_accept,
             toast::toast_ready,

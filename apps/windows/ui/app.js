@@ -73,6 +73,7 @@ function renderPeers() {
 
   const ready = state.peers.length > 0;
   $("send-text").disabled = !ready;
+  $("send-clipboard").disabled = !ready;
   $("target").disabled = !ready;
   $("dropzone").classList.toggle("disabled", !ready);
   if (!ready) setStatus("Pair a phone to start sending.");
@@ -236,6 +237,45 @@ $("compose").addEventListener("submit", async (e) => {
   } finally {
     busy(false);
     $("send-text").disabled = state.peers.length === 0;
+  }
+});
+
+async function sendClipboard() {
+  if (!state.target) {
+    setStatus("Pair a phone first.", "error");
+    return;
+  }
+  $("send-clipboard").disabled = true;
+  setStatus("Sending your clipboard…", "info");
+  busy(true);
+  try {
+    const sent = await invoke("send_clipboard", { peer: state.target });
+    sent.names.slice(0, 4).forEach((n, i) => setTimeout(() => suckIn(n ?? "clipboard", $("send-clipboard")), i * 120));
+    const what = sent.kind === "text" ? "Text" : sent.kind === "image" ? "Image" : `${sent.names.length} file(s)`;
+    setStatus(`${what} from your clipboard sent to ${peerName(state.target)}.`, "info");
+  } catch (err) {
+    setStatus(`Could not send the clipboard: ${err}`, "error");
+  } finally {
+    busy(false);
+    $("send-clipboard").disabled = state.peers.length === 0;
+  }
+}
+
+$("send-clipboard").addEventListener("click", sendClipboard);
+
+// Ctrl+V anywhere outside the text box sends the clipboard. Inside the box,
+// pasting an image (which a text box cannot hold) sends it too.
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && document.activeElement !== $("text")) {
+    e.preventDefault();
+    sendClipboard();
+  }
+});
+$("text").addEventListener("paste", (e) => {
+  const items = [...(e.clipboardData?.items ?? [])];
+  if (items.some((i) => i.kind === "file")) {
+    e.preventDefault();
+    sendClipboard();
   }
 });
 
