@@ -62,6 +62,7 @@ function renderPeers() {
   select.replaceChildren(...state.peers.map((p) => el("option", { value: p.id }, p.name)));
   if (!state.peers.some((p) => p.id === state.target)) state.target = state.peers[0]?.id ?? null;
   if (state.target) select.value = state.target;
+  invoke("set_target", { peer: state.target });
 
   const ready = state.peers.length > 0;
   $("send-text").disabled = !ready;
@@ -166,7 +167,10 @@ function onPairingResult(ok, text) {
 
 // ---------------------------------------------------------------- sending
 
-$("target").addEventListener("change", (e) => { state.target = e.target.value; });
+$("target").addEventListener("change", (e) => {
+  state.target = e.target.value;
+  invoke("set_target", { peer: state.target });
+});
 
 $("compose").addEventListener("submit", async (e) => {
   e.preventDefault();

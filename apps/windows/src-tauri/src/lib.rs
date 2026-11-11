@@ -6,6 +6,7 @@
 //! - Files dropped on the window arrive through Tauri's native OLE drop target
 //!   (WindowEvent::DragDrop) and are sent to the chosen paired device.
 
+mod gate;
 mod toast;
 
 use std::path::PathBuf;
@@ -19,6 +20,48 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 struct Portal {
     node: Arc<Node>,
     downloads: PathBuf,
+    /// Device the drag gate sends to (the one selected in the main window).
+    target: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// The gate's target: the selected device if it is still paired, else the
+/// first paired device.
+fn gate_target(node: &Node, chosen: &std::sync::Mutex<Option<String>>) -> Option<PeerInfo> {
+    let peers = node.peers();
+    let wanted = chosen.lock().ok().and_then(|c| c.clone());
+    peers
+        .iter()
+        .find(|p| Some(&p.dev_id_hex) == wanted.as_ref())
+        .or(peers.first())
+        .cloned()
+}
+
+fn refresh_gate_label(node: &Node, chosen: &std::sync::Mutex<Option<String>>) {
+    match gate_target(node, chosen) {
+        Some(peer) => gate::set_label(&format!("Drop to send to {}", peer.name)),
+        None => gate::set_label("Pair a phone to send"),
+    }
+}
+
+/// Sends whatever was dropped into the gate. Runs on its own thread.
+fn send_dropped(app: AppHandle, node: Arc<Node>, chosen: Arc<std::sync::Mutex<Option<String>>>, item: gate::Dropped) {
+    std::thread::spawn(move || {
+        let Some(peer) = gate_target(&node, &chosen) else {
+            gate::report(gate::Outcome::Failed);
+            return;
+        };
+        let result = match item {
+            gate::Dropped::Text(text) => node.send_text(&peer.dev_id_hex, &text).map(|_| ()),
+            gate::Dropped::Files(paths) => node.send_paths(&peer.dev_id_hex, paths).map(|_| ()),
+        };
+        match result {
+            Ok(()) => gate::report(gate::Outcome::Sent),
+            Err(e) => {
+                gate::report(gate::Outcome::Failed);
+                toast::notify(&app, json!({ "type": "error", "title": "Could not send", "text": e.to_string() }));
+            }
+        }
+    });
 }
 
 fn peer_json(p: &PeerInfo) -> Value {
@@ -83,6 +126,11 @@ struct Emit(AppHandle);
 impl NodeEvents for Emit {
     fn on_event(&self, event: NodeEvent) {
         let payload = event_json(&event);
+        if matches!(event, NodeEvent::Paired { .. }) {
+            if let Some(portal) = self.0.try_state::<Portal>() {
+                refresh_gate_label(&portal.node, &portal.target);
+            }
+        }
         // Text and links pop out of the portal as notifications with Copy.
         if matches!(event, NodeEvent::TextReceived { .. } | NodeEvent::UrlReceived { .. }) {
             toast::notify(&self.0, payload.clone());
@@ -106,6 +154,14 @@ fn qr_svg(text: &str) -> Result<String, String> {
         .min_dimensions(260, 260)
         .quiet_zone(true)
         .build())
+}
+
+#[tauri::command]
+fn set_target(portal: State<'_, Portal>, peer: Option<String>) {
+    if let Ok(mut t) = portal.target.lock() {
+        *t = peer;
+    }
+    refresh_gate_label(&portal.node, &portal.target);
 }
 
 #[tauri::command]
@@ -234,9 +290,19 @@ pub fn run() {
                 Arc::new(Emit(app.handle().clone())),
             )
             .map_err(|e| format!("Portal could not start: {e}"))?;
+            let node = Arc::new(node);
+            let target = Arc::new(std::sync::Mutex::new(None));
+            refresh_gate_label(&node, &target);
+            {
+                let (app, node, target) = (app.handle().clone(), node.clone(), target.clone());
+                gate::start(Arc::new(move |item| {
+                    send_dropped(app.clone(), node.clone(), target.clone(), item)
+                }));
+            }
             app.manage(Portal {
-                node: Arc::new(node),
+                node,
                 downloads,
+                target,
             });
             Ok(())
         })
@@ -266,6 +332,7 @@ pub fn run() {
             reveal,
             open_downloads,
             open_url,
+            set_target,
             toast::toast_ready,
             toast::toast_resize,
             toast::toast_hide,

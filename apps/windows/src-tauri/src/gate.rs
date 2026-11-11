@@ -1,0 +1,749 @@
+//! The Windows drag gate: a half-circle portal that appears at the top of the
+//! screen while anything is being dragged, and sends what is dropped into it.
+//!
+//! - A low-level mouse hook notices a left-button drag starting anywhere and
+//!   shows the gate as a faint "ghost". It never reads or blocks input; it
+//!   only posts a message to the gate window. Window moves/resizes are
+//!   ignored.
+//! - The gate is a per-pixel-alpha layered window, so only the portal shape is
+//!   hit-testable. It is a real OLE drop target: when a drag carrying files
+//!   (CF_HDROP), a link, or text enters it, the portal opens fully; dropping
+//!   sends the payload through the node.
+//! - Nothing is read from the drag until the user drops on the portal.
+//!
+//! Everything here runs on one dedicated STA thread with its own message
+//! loop; the rest of the app talks to it by posting messages.
+
+#![allow(clippy::too_many_arguments)]
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use windows::core::{implement, w, Ref, Result};
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, POINT, POINTL, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TRANSPARENT,
+};
+use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::{
+    IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, CF_HDROP,
+    CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
+    GetWindowThreadProcessId, KillTimer, PostMessageW, RegisterClassW, SetTimer,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, GUITHREADINFO,
+    GUI_INMOVESIZE, MSG, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CYDRAG, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+
+/// What the user dropped into the portal.
+#[derive(Debug, Clone)]
+pub enum Dropped {
+    Files(Vec<PathBuf>),
+    Text(String),
+}
+
+/// Result of a send, shown on the portal before it closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Sent,
+    Failed,
+}
+
+type OnDrop = Arc<dyn Fn(Dropped) + Send + Sync>;
+
+const WM_GATE_SHOW: u32 = WM_APP + 1;
+const WM_GATE_HIDE: u32 = WM_APP + 2;
+const WM_GATE_OUTCOME: u32 = WM_APP + 3;
+const TIMER_ANIMATE: usize = 1;
+const TIMER_CLOSE: usize = 2;
+
+static GATE_HWND: AtomicIsize = AtomicIsize::new(0);
+static LABEL: Mutex<String> = Mutex::new(String::new());
+
+/// Sets the "Drop to send to …" label (called when the target device changes).
+pub fn set_label(text: &str) {
+    if let Ok(mut l) = LABEL.lock() {
+        *l = text.to_string();
+    }
+}
+
+/// Shows the result of the last drop on the portal, then closes it.
+pub fn report(outcome: Outcome) {
+    let hwnd = GATE_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        let flag = matches!(outcome, Outcome::Sent) as usize;
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(hwnd as *mut _)),
+                WM_GATE_OUTCOME,
+                WPARAM(flag),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// Starts the gate thread. `on_drop` runs on the gate thread and must return
+/// quickly (hand the work to another thread).
+pub fn start(on_drop: OnDrop) {
+    std::thread::Builder::new()
+        .name("portal-gate".into())
+        .spawn(move || unsafe {
+            if let Err(e) = run(on_drop) {
+                eprintln!("portal gate unavailable: {e}");
+            }
+        })
+        .expect("spawn gate thread");
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Hidden,
+    /// A drag is happening somewhere; the portal hints at itself.
+    Ghost,
+    /// A drag with something Portal can send is over the portal.
+    Open,
+    Sent,
+    Failed,
+}
+
+struct Gate {
+    hwnd: HWND,
+    mode: Mode,
+    phase: f32,
+    width: i32,
+    height: i32,
+    scale: f32,
+    left: i32,
+    top: i32,
+    on_drop: OnDrop,
+    // Mouse hook state
+    down_at: Option<POINT>,
+    dragging: bool,
+}
+
+thread_local! {
+    static GATE: RefCell<Option<Gate>> = const { RefCell::new(None) };
+}
+
+fn with_gate<R>(f: impl FnOnce(&mut Gate) -> R) -> Option<R> {
+    GATE.with(|g| g.borrow_mut().as_mut().map(f))
+}
+
+unsafe fn run(on_drop: OnDrop) -> Result<()> {
+    OleInitialize(None)?;
+    let instance = GetModuleHandleW(None)?;
+    let class = w!("PortalGate");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wndproc),
+        hInstance: instance.into(),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class,
+        w!("Portal gate"),
+        WS_POPUP,
+        0,
+        0,
+        10,
+        10,
+        None,
+        None,
+        Some(instance.into()),
+        None,
+    )?;
+    GATE_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+
+    GATE.with(|g| {
+        *g.borrow_mut() = Some(Gate {
+            hwnd,
+            mode: Mode::Hidden,
+            phase: 0.0,
+            width: 10,
+            height: 10,
+            scale: 1.0,
+            left: 0,
+            top: 0,
+            on_drop,
+            down_at: None,
+            dragging: false,
+        })
+    });
+
+    let target: IDropTarget = DropTarget.into();
+    RegisterDragDrop(hwnd, &target)?;
+    let _hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)?;
+
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Mouse hook: detect a drag gesture starting anywhere.
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let msg = wparam.0 as u32;
+        with_gate(|g| match msg {
+            WM_LBUTTONDOWN => {
+                g.down_at = Some(info.pt);
+                g.dragging = false;
+            }
+            WM_MOUSEMOVE => {
+                if let (Some(start), false) = (g.down_at, g.dragging) {
+                    let dx = (info.pt.x - start.x).abs();
+                    let dy = (info.pt.y - start.y).abs();
+                    if dx > GetSystemMetrics(SM_CXDRAG) * 2 || dy > GetSystemMetrics(SM_CYDRAG) * 2
+                    {
+                        g.dragging = true;
+                        if !moving_a_window() {
+                            let _ = PostMessageW(Some(g.hwnd), WM_GATE_SHOW, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                g.down_at = None;
+                if g.dragging {
+                    g.dragging = false;
+                    let _ = PostMessageW(Some(g.hwnd), WM_GATE_HIDE, WPARAM(0), LPARAM(0));
+                }
+            }
+            _ => {}
+        });
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// True while the foreground thread is in a window move/resize loop.
+unsafe fn moving_a_window() -> bool {
+    let fg = GetForegroundWindow();
+    let thread = GetWindowThreadProcessId(fg, None);
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    GetGUIThreadInfo(thread, &mut info).is_ok() && (info.flags & GUI_INMOVESIZE).0 != 0
+}
+
+// ---------------------------------------------------------------------------
+// Window: placement, animation, painting.
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_GATE_SHOW => {
+            with_gate(|g| {
+                if g.mode == Mode::Hidden {
+                    place(g);
+                    set_mode(g, Mode::Ghost);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_GATE_HIDE => {
+            // Give a drop that is landing right now time to arrive.
+            let _ = SetTimer(Some(hwnd), TIMER_CLOSE, 350, None);
+            LRESULT(0)
+        }
+        WM_GATE_OUTCOME => {
+            let outcome = if wparam.0 == 1 { Mode::Sent } else { Mode::Failed };
+            with_gate(|g| set_mode(g, outcome));
+            let _ = SetTimer(
+                Some(hwnd),
+                TIMER_CLOSE,
+                if outcome == Mode::Sent { 900 } else { 1800 },
+                None,
+            );
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_ANIMATE => {
+                    with_gate(|g| {
+                        g.phase = (g.phase + 0.045) % 1.0;
+                        paint(g);
+                    });
+                }
+                TIMER_CLOSE => {
+                    let _ = KillTimer(Some(hwnd), TIMER_CLOSE);
+                    with_gate(|g| {
+                        // Stay open while the result is showing or a drag is
+                        // still hovering the portal.
+                        if !matches!(g.mode, Mode::Open) || !g.dragging {
+                            set_mode(g, Mode::Hidden)
+                        }
+                    });
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Top-centre of the monitor under the cursor, sized for its DPI.
+unsafe fn place(g: &mut Gate) {
+    let mut cursor = POINT::default();
+    let _ = GetCursorPos(&mut cursor);
+    let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = GetMonitorInfoW(monitor, &mut info);
+    let (mut dx, mut dy) = (96u32, 96u32);
+    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    g.scale = dx as f32 / 96.0;
+    g.width = (420.0 * g.scale) as i32;
+    g.height = (200.0 * g.scale) as i32;
+    let work = info.rcWork;
+    g.left = work.left + (work.right - work.left - g.width) / 2;
+    g.top = work.top;
+}
+
+unsafe fn set_mode(g: &mut Gate, mode: Mode) {
+    let was = g.mode;
+    g.mode = mode;
+    if mode == Mode::Hidden {
+        let _ = KillTimer(Some(g.hwnd), TIMER_ANIMATE);
+        let _ = ShowWindow(g.hwnd, SW_HIDE);
+        return;
+    }
+    paint(g);
+    if was == Mode::Hidden {
+        let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetTimer(Some(g.hwnd), TIMER_ANIMATE, 33, None);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rgb(f32, f32, f32);
+
+fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    Rgb(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+}
+
+fn hex(v: u32) -> Rgb {
+    Rgb(
+        ((v >> 16) & 0xFF) as f32 / 255.0,
+        ((v >> 8) & 0xFF) as f32 / 255.0,
+        (v & 0xFF) as f32 / 255.0,
+    )
+}
+
+/// Renders the portal into premultiplied BGRA. Pure function, also used in tests.
+pub(crate) fn render(width: i32, height: i32, scale: f32, mode_index: u8, phase: f32) -> Vec<u8> {
+    let (core, edge, accent, size, opacity) = match mode_index {
+        0 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 0.55, 0.55), // ghost
+        1 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 1.0, 1.0),   // open
+        2 => (hex(0x0B2A3A), hex(0x5CF2FF), hex(0xFFFFFF), 1.12, 1.0),  // sent
+        _ => (hex(0x2A0610), hex(0xFF4D6D), hex(0xFFB3C1), 1.0, 1.0),   // failed
+    };
+    let pulse = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+    let cx = width as f32 / 2.0;
+    let r = 150.0 * scale * size * (1.0 + 0.025 * pulse);
+    let glow = 26.0 * scale;
+    let spin = phase * std::f32::consts::TAU;
+    let mut out = vec![0u8; (width * height * 4) as usize];
+
+    for y in 0..height {
+        for x in 0..width {
+            let fx = x as f32 + 0.5 - cx;
+            let fy = y as f32 + 0.5;
+            let d = (fx * fx + fy * fy).sqrt();
+            let mut color = Rgb(0.0, 0.0, 0.0);
+            let mut alpha = 0.0f32;
+
+            // Outer glow.
+            if d >= r && d < r + glow {
+                let t = 1.0 - (d - r) / glow;
+                alpha = t * t * (0.55 + 0.25 * pulse);
+                color = edge;
+            }
+            // Body with anti-aliased edge.
+            let cover = (r - d + 0.5).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                let t = (d / r).clamp(0.0, 1.0);
+                let s = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
+                let mut body = lerp(core, edge, s * s * (3.0 - 2.0 * s));
+                // Swirl arcs.
+                let angle = fy.atan2(fx);
+                for i in 0..4 {
+                    let rr = r * (0.32 + 0.15 * i as f32);
+                    let th = (2.0 + i as f32) * scale * 0.7;
+                    if (d - rr).abs() < th {
+                        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        let a = (angle - dir * spin * (1.0 + 0.3 * i as f32))
+                            .rem_euclid(std::f32::consts::TAU);
+                        if a < 1.9 {
+                            let k = (1.0 - (d - rr).abs() / th) * (a / 1.9) * 0.85;
+                            body = lerp(body, accent, k);
+                        }
+                    }
+                }
+                // Rim.
+                if (d - r).abs() < 1.6 * scale {
+                    body = lerp(body, accent, 0.9);
+                }
+                color = lerp(color, body, cover);
+                alpha = alpha.max(0.0) * (1.0 - cover) + cover;
+            }
+
+            let a = (alpha * opacity).clamp(0.0, 1.0);
+            let i = ((y * width + x) * 4) as usize;
+            out[i] = (color.2 * a * 255.0) as u8;
+            out[i + 1] = (color.1 * a * 255.0) as u8;
+            out[i + 2] = (color.0 * a * 255.0) as u8;
+            out[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    out
+}
+
+unsafe fn paint(g: &mut Gate) {
+    if g.mode == Mode::Hidden {
+        return;
+    }
+    let mode_index = match g.mode {
+        Mode::Ghost => 0,
+        Mode::Open => 1,
+        Mode::Sent => 2,
+        _ => 3,
+    };
+    let pixels = render(g.width, g.height, g.scale, mode_index, g.phase);
+
+    let screen = GetDC(None);
+    let mem = CreateCompatibleDC(Some(screen));
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: g.width,
+            biHeight: -g.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let Ok(bitmap) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        return;
+    };
+    let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+    let len = pixels.len();
+    std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, len);
+
+    // Label inside the portal mouth. GDI clears alpha where it draws, so mark
+    // those pixels opaque afterwards (the mouth behind them is opaque anyway).
+    let label = match g.mode {
+        Mode::Sent => "Sent through the portal".to_string(),
+        Mode::Failed => "Could not send".to_string(),
+        Mode::Open => LABEL.lock().map(|l| l.clone()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    if !label.is_empty() {
+        let font = CreateFontW(
+            (17.0 * g.scale) as i32,
+            0,
+            0,
+            0,
+            FW_SEMIBOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        let old_font = SelectObject(mem, HGDIOBJ(font.0));
+        SetBkMode(mem, TRANSPARENT);
+        SetTextColor(mem, COLORREF(0x00FFFFFF));
+        let mut text: Vec<u16> = label.encode_utf16().collect();
+        let band = (60.0 * g.scale) as i32;
+        let mut rect = RECT {
+            left: (g.width as f32 * 0.18) as i32,
+            top: (70.0 * g.scale) as i32,
+            right: (g.width as f32 * 0.82) as i32,
+            bottom: (70.0 * g.scale) as i32 + band / 2,
+        };
+        DrawTextW(
+            mem,
+            &mut text,
+            &mut rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(mem, old_font);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+        let view = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+        for (px, original) in view.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
+            if px[3] == 0 && original[3] != 0 {
+                px[3] = 255;
+            }
+        }
+    }
+
+    let dst = POINT {
+        x: g.left,
+        y: g.top,
+    };
+    let size = SIZE {
+        cx: g.width,
+        cy: g.height,
+    };
+    let src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = UpdateLayeredWindow(
+        g.hwnd,
+        Some(screen),
+        Some(&dst),
+        Some(&size),
+        Some(mem),
+        Some(&src),
+        COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
+    );
+    SelectObject(mem, old);
+    let _ = DeleteObject(HGDIOBJ(bitmap.0));
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+}
+
+// ---------------------------------------------------------------------------
+// OLE drop target.
+// ---------------------------------------------------------------------------
+
+#[implement(IDropTarget)]
+struct DropTarget;
+
+unsafe fn global_bytes(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
+    let request = FORMATETC {
+        cfFormat: format,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let mut medium = data.GetData(&request).ok()?;
+    let handle = medium.u.hGlobal;
+    let ptr = GlobalLock(handle) as *const u8;
+    let bytes = if ptr.is_null() {
+        None
+    } else {
+        let len = GlobalSize(handle).min(1024 * 1024);
+        let v = std::slice::from_raw_parts(ptr, len).to_vec();
+        let _ = GlobalUnlock(handle);
+        Some(v)
+    };
+    ReleaseStgMedium(&mut medium);
+    bytes
+}
+
+fn utf16_string(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+unsafe fn files(data: &IDataObject) -> Vec<PathBuf> {
+    let request = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let Ok(mut medium) = data.GetData(&request) else {
+        return Vec::new();
+    };
+    let drop = HDROP(medium.u.hGlobal.0);
+    let count = DragQueryFileW(drop, u32::MAX, None);
+    let mut out = Vec::new();
+    for i in 0..count.min(1000) {
+        let len = DragQueryFileW(drop, i, None) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+        out.push(PathBuf::from(String::from_utf16_lossy(&buf[..got])));
+    }
+    ReleaseStgMedium(&mut medium);
+    out
+}
+
+/// Files first, then a browser link, then plain text.
+unsafe fn extract(data: &IDataObject) -> Option<Dropped> {
+    let paths = files(data);
+    if !paths.is_empty() {
+        return Some(Dropped::Files(paths));
+    }
+    let url_format = RegisterClipboardFormatW(w!("UniformResourceLocatorW")) as u16;
+    for format in [url_format, CF_UNICODETEXT.0] {
+        if let Some(bytes) = global_bytes(data, format) {
+            let text = utf16_string(&bytes);
+            if !text.trim().is_empty() {
+                return Some(Dropped::Text(text));
+            }
+        }
+    }
+    None
+}
+
+unsafe fn offers_something(data: &IDataObject) -> bool {
+    let url_format = RegisterClipboardFormatW(w!("UniformResourceLocatorW")) as u16;
+    [CF_HDROP.0, url_format, CF_UNICODETEXT.0].iter().any(|&f| {
+        let probe = FORMATETC {
+            cfFormat: f,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        data.QueryGetData(&probe).is_ok()
+    })
+}
+
+impl IDropTarget_Impl for DropTarget_Impl {
+    fn DragEnter(
+        &self,
+        data: Ref<'_, IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let ok = data.as_ref().is_some_and(|d| unsafe { offers_something(d) });
+        unsafe {
+            *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            if ok {
+                with_gate(|g| {
+                    g.dragging = true;
+                    set_mode(g, Mode::Open)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        let open = with_gate(|g| g.mode == Mode::Open).unwrap_or(false);
+        unsafe {
+            *effect = if open { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        unsafe {
+            with_gate(|g| {
+                if g.mode == Mode::Open {
+                    set_mode(g, Mode::Ghost)
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        data: Ref<'_, IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        _pt: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let dropped = data.as_ref().and_then(|d| unsafe { extract(d) });
+        unsafe {
+            *effect = if dropped.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        }
+        match dropped {
+            Some(item) => {
+                let callback = with_gate(|g| {
+                    g.dragging = false;
+                    g.on_drop.clone()
+                });
+                if let Some(cb) = callback {
+                    cb(item);
+                }
+            }
+            None => report(Outcome::Failed),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portal_is_opaque_in_the_mouth_and_clear_in_the_corners() {
+        let (w, h) = (420, 200);
+        let px = render(w, h, 1.0, 1, 0.25);
+        let at = |x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(at(w / 2, 5), 255, "centre of the mouth");
+        assert_eq!(at(2, h - 2), 0, "bottom-left corner is see-through");
+        assert_eq!(at(w - 2, h - 2), 0, "bottom-right corner is see-through");
+        // Premultiplied: no channel exceeds alpha.
+        for c in px.chunks_exact(4) {
+            assert!(c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]);
+        }
+    }
+
+    #[test]
+    fn ghost_is_smaller_and_fainter() {
+        let (w, h) = (420, 200);
+        let ghost = render(w, h, 1.0, 0, 0.0);
+        let open = render(w, h, 1.0, 1, 0.0);
+        let sum = |p: &[u8]| p.chunks_exact(4).map(|c| c[3] as u64).sum::<u64>();
+        assert!(sum(&ghost) * 2 < sum(&open));
+    }
+
+    #[test]
+    fn utf16_text_is_read_until_nul() {
+        let mut bytes: Vec<u8> = "https://a.b/c".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.extend([0, 0, 0x41, 0]);
+        assert_eq!(utf16_string(&bytes), "https://a.b/c");
+    }
+}

@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -205,6 +206,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+
+            Section("Relay (optional)") {
+                var relay by remember { mutableStateOf(PortalCore.relay(this@MainActivity) ?: "") }
+                Text(
+                    "Used only when your devices cannot reach each other on the local network. " +
+                        "Everything stays end-to-end encrypted.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = relay,
+                    onValueChange = { relay = it },
+                    label = { Text("host:port") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "relay address" },
+                )
+                OutlinedButton(onClick = { PortalCore.setRelay(this@MainActivity, relay) }) { Text("Save relay") }
             }
 
             Section("Received") {

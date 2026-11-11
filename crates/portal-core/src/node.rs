@@ -671,7 +671,14 @@ impl Inner {
     }
 
     fn connect(&self, peer: &StoredPeer) -> Result<Connection<TcpStream>, NodeError> {
-        let (mut stream, seen) = match connect_any(&peer.lan) {
+        let own = self.lan_hints();
+        let hints: Vec<LanHint> = peer
+            .lan
+            .iter()
+            .filter(|h| !own.contains(h))
+            .cloned()
+            .collect();
+        let (mut stream, seen) = match connect_any(&hints) {
             Some(stream) => {
                 let seen = stream.peer_addr().ok().map(|a| a.ip());
                 (stream, seen)

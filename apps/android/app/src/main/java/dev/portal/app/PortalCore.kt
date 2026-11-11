@@ -85,7 +85,7 @@ object PortalCore {
                     deviceName = deviceName(appContext),
                     listenPort = PORT,
                     advertise = emptyList(),
-                    relay = null,
+                    relay = relay(appContext),
                 ),
                 AndroidKeystoreProtector(appContext),
                 Listener,
@@ -108,6 +108,22 @@ object PortalCore {
     }
 
     fun node(): PortalNode? = node
+
+    private const val KEY_RELAY = "relay"
+
+    fun relay(context: Context): String? =
+        context.getSharedPreferences("portal", Context.MODE_PRIVATE).getString(KEY_RELAY, null)
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Saves the relay address (host:port, empty to disable) and restarts the node. */
+    @Synchronized
+    fun setRelay(context: Context, address: String) {
+        context.getSharedPreferences("portal", Context.MODE_PRIVATE).edit()
+            .putString(KEY_RELAY, address.trim()).apply()
+        node?.shutdown()
+        node = null
+        start(context)
+    }
 
     fun beginPairing(qrText: String) {
         val n = node ?: return
@@ -199,8 +215,14 @@ object PortalCore {
                 }
                 is FfiNodeEvent.PairingFailed ->
                     _state.update { it.copy(pairing = PairingUi.Failed(event.reason)) }
-                is FfiNodeEvent.TextReceived -> pushInbox(InboxItem.Text(event.peer.name, event.text))
-                is FfiNodeEvent.UrlReceived -> pushInbox(InboxItem.Link(event.peer.name, event.url))
+                is FfiNodeEvent.TextReceived -> {
+                    pushInbox(InboxItem.Text(event.peer.name, event.text))
+                    Notifications.received(appContext, event.peer.name, event.text, isLink = false)
+                }
+                is FfiNodeEvent.UrlReceived -> {
+                    pushInbox(InboxItem.Link(event.peer.name, event.url))
+                    Notifications.received(appContext, event.peer.name, event.url, isLink = true)
+                }
                 is FfiNodeEvent.TransferStarted -> _state.update {
                     it.copy(
                         transfers = it.transfers + (event.transferId to TransferUi(

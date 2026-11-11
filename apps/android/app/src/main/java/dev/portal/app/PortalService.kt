@@ -95,6 +95,55 @@ object Notifications {
     const val CHANNEL_PROGRESS = "portal.progress"
     const val ID_SERVICE = 1
 
+    private val nextId = java.util.concurrent.atomic.AtomicInteger(1000)
+
+    /** A received text or link, with Copy (and Open for links). */
+    fun received(context: Context, from: String, text: String, isLink: Boolean) {
+        ensureChannels(context)
+        val id = nextId.incrementAndGet()
+        val copy = PendingIntent.getBroadcast(
+            context, id,
+            Intent(context, CopyReceiver::class.java)
+                .putExtra(CopyReceiver.EXTRA_TEXT, text)
+                .putExtra(CopyReceiver.EXTRA_NOTIFICATION, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val openApp = PendingIntent.getActivity(
+            context, id, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_RECEIVED)
+            .setSmallIcon(R.drawable.ic_portal)
+            .setContentTitle(if (isLink) "Link came through the portal" else "Text came through the portal")
+            .setContentText(text)
+            .setSubText("from $from")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .setColor(0xFF7C4DFF.toInt())
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(0, "Copy", copy)
+        if (isLink) {
+            val view = PendingIntent.getActivity(
+                context, id + 1,
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(text)),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "Open", view)
+        }
+        post(context, id, builder.build())
+    }
+
+    fun post(context: Context, id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        context.getSystemService(NotificationManager::class.java).notify(id, notification)
+    }
+
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(

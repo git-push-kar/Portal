@@ -23,5 +23,20 @@ tauri = { version = "2", features = [] }
 portal-core = { path = "../../../crates/portal-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
 arboard = { version = "3", default-features = false }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
