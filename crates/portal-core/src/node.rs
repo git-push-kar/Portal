@@ -1,0 +1,771 @@
+//! A running Portal device: listener, pairing, and transfers over LAN.
+//!
+//! Apps create one [`Node`] and receive everything that happens through
+//! [`NodeEvents`]. All blocking network work runs on background threads; the
+//! public methods either return immediately or do one short, bounded
+//! operation.
+//!
+//! Roles:
+//! - The device that shows the QR listens and is the Noise pairing initiator.
+//! - The device that scans connects to a QR hint and is the responder.
+//! - After pairing, either side can connect to the other (Noise IK).
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::conn::{
+    finish_pairing, read_preface, run_pairing_handshake, session_initiator, session_responder,
+    write_preface, ConnError, Connection, Mode,
+};
+use crate::engine::{self, ItemSource, ReceivedItem, TransferError};
+use crate::identity::DeviceIdentity;
+use crate::keystore::{FileKeyStore, SecretProtector};
+use crate::pairing::{LanHint, PairingHints, PairingQr, PAIRING_TTL_SECS};
+use crate::pairing_flow::PairingFlow;
+use crate::peers::{clean_name, PeerStore, StoredPeer};
+use crate::replay::ReplayCache;
+use crate::wire::{Message, WIRE_VERSION};
+
+pub const DEFAULT_PORT: u16 = 47100;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const PAIRING_IO_TIMEOUT: Duration = Duration::from_secs(PAIRING_TTL_SECS + 30);
+const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(60);
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(PAIRING_TTL_SECS);
+
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    /// Identity and peer store location (app-private).
+    pub data_dir: PathBuf,
+    /// Where received files are placed.
+    pub download_dir: PathBuf,
+    pub device_name: String,
+    /// 0 picks a free port.
+    pub listen_port: u16,
+    pub bind_addr: IpAddr,
+    /// Addresses to advertise in QR codes and hellos. Empty: auto-detect.
+    pub advertise: Vec<IpAddr>,
+}
+
+impl NodeConfig {
+    pub fn new(data_dir: PathBuf, download_dir: PathBuf, device_name: &str) -> Self {
+        Self {
+            data_dir,
+            download_dir,
+            device_name: device_name.to_string(),
+            listen_port: DEFAULT_PORT,
+            bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            advertise: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub dev_id_hex: String,
+    pub name: String,
+    pub fingerprint: String,
+}
+
+impl From<&StoredPeer> for PeerInfo {
+    fn from(peer: &StoredPeer) -> Self {
+        Self {
+            dev_id_hex: peer.dev_id_hex(),
+            name: peer.name.clone(),
+            fingerprint: fingerprint(&peer.static_pub),
+        }
+    }
+}
+
+pub fn fingerprint(static_pub: &[u8; 32]) -> String {
+    blake3::hash(static_pub).to_hex().chars().take(16).collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeEvent {
+    /// Show this code and ask the user whether it matches the other device.
+    PairingCode {
+        pairing_id: u64,
+        sas: String,
+    },
+    Paired {
+        pairing_id: u64,
+        peer: PeerInfo,
+    },
+    PairingFailed {
+        pairing_id: u64,
+        reason: String,
+    },
+    TextReceived {
+        peer: PeerInfo,
+        text: String,
+    },
+    UrlReceived {
+        peer: PeerInfo,
+        url: String,
+    },
+    TransferStarted {
+        transfer_id: u64,
+        peer: PeerInfo,
+        incoming: bool,
+        items: u32,
+        total_bytes: u64,
+    },
+    TransferProgress {
+        transfer_id: u64,
+        done: u64,
+        total: u64,
+    },
+    TransferCompleted {
+        transfer_id: u64,
+        peer: PeerInfo,
+        incoming: bool,
+        items: Vec<ReceivedItem>,
+    },
+    TransferFailed {
+        transfer_id: u64,
+        reason: String,
+    },
+}
+
+pub trait NodeEvents: Send + Sync {
+    fn on_event(&self, event: NodeEvent);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NodeError {
+    #[error("storage: {0}")]
+    Storage(String),
+    #[error("network: {0}")]
+    Network(String),
+    #[error("pairing: {0}")]
+    Pairing(String),
+    #[error("unknown peer")]
+    UnknownPeer,
+    #[error("peer unreachable")]
+    Unreachable,
+    #[error("transfer: {0}")]
+    Transfer(String),
+}
+
+impl From<ConnError> for NodeError {
+    fn from(e: ConnError) -> Self {
+        Self::Network(e.to_string())
+    }
+}
+
+struct Inner {
+    config: NodeConfig,
+    identity: DeviceIdentity,
+    peers: PeerStore,
+    replay: Mutex<ReplayCache>,
+    events: Arc<dyn NodeEvents>,
+    pending_offer: Mutex<Option<PairingQr>>,
+    confirmations: Mutex<HashMap<u64, mpsc::Sender<bool>>>,
+    next_id: AtomicU64,
+    port: u16,
+    shutdown: AtomicBool,
+}
+
+pub struct Node {
+    inner: Arc<Inner>,
+    listener: Option<thread::JoinHandle<()>>,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Best-effort primary LAN address: the source address the OS would use for
+/// an outbound route. No packet is sent.
+pub fn detect_lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+impl Node {
+    pub fn start(
+        config: NodeConfig,
+        protector: Arc<dyn SecretProtector>,
+        events: Arc<dyn NodeEvents>,
+    ) -> Result<Self, NodeError> {
+        let keystore = FileKeyStore::new(&config.data_dir, protector.clone())
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+        let identity = keystore
+            .load_or_create_identity()
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+        let peers = PeerStore::open(&config.data_dir, protector)
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+        std::fs::create_dir_all(&config.download_dir)
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+
+        let listener = TcpListener::bind(SocketAddr::new(config.bind_addr, config.listen_port))
+            .or_else(|_| TcpListener::bind(SocketAddr::new(config.bind_addr, 0)))
+            .map_err(|e| NodeError::Network(e.to_string()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| NodeError::Network(e.to_string()))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| NodeError::Network(e.to_string()))?
+            .port();
+
+        let inner = Arc::new(Inner {
+            config,
+            identity,
+            peers,
+            replay: Mutex::new(ReplayCache::new()),
+            events,
+            pending_offer: Mutex::new(None),
+            confirmations: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            port,
+            shutdown: AtomicBool::new(false),
+        });
+        let accept_inner = inner.clone();
+        let handle = thread::Builder::new()
+            .name("portal-listener".into())
+            .spawn(move || accept_loop(accept_inner, listener))
+            .map_err(|e| NodeError::Network(e.to_string()))?;
+        Ok(Self {
+            inner,
+            listener: Some(handle),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.inner.port
+    }
+
+    pub fn device_id_hex(&self) -> String {
+        self.inner.identity.dev_id().to_hex()
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.inner.identity.fingerprint()
+    }
+
+    pub fn device_name(&self) -> String {
+        self.inner.config.device_name.clone()
+    }
+
+    pub fn peers(&self) -> Vec<PeerInfo> {
+        self.inner.peers.list().iter().map(PeerInfo::from).collect()
+    }
+
+    pub fn forget_peer(&self, dev_id_hex: &str) -> Result<bool, NodeError> {
+        let dev_id = parse_dev_id(dev_id_hex)?;
+        self.inner
+            .peers
+            .remove(&dev_id)
+            .map_err(|e| NodeError::Storage(e.to_string()))
+    }
+
+    /// Creates a single-use QR payload pointing at this node's listener.
+    /// Replaces any earlier unused offer.
+    pub fn create_pairing_offer(&self) -> Result<(String, u64), NodeError> {
+        let expires = now_unix() + PAIRING_TTL_SECS;
+        let qr = PairingQr::new(
+            *self.inner.identity.dev_id().as_bytes(),
+            self.inner.identity.static_public_bytes(),
+            expires,
+            PairingHints {
+                lan: self.inner.lan_hints(),
+                ..PairingHints::default()
+            },
+        );
+        let text = qr
+            .to_base64url()
+            .map_err(|e| NodeError::Pairing(e.to_string()))?;
+        *lock(&self.inner.pending_offer) = Some(qr);
+        Ok((text, expires))
+    }
+
+    pub fn cancel_pairing_offer(&self) {
+        lock(&self.inner.pending_offer).take();
+    }
+
+    /// Starts pairing with a scanned QR. Returns the pairing ID used in
+    /// subsequent [`NodeEvent::PairingCode`] / `Paired` / `PairingFailed`.
+    pub fn pair_with_qr(&self, qr_text: &str) -> Result<u64, NodeError> {
+        let now = now_unix();
+        let qr = PairingQr::from_base64url(qr_text.trim(), now)
+            .map_err(|e| NodeError::Pairing(e.to_string()))?;
+        if qr.hints.lan.is_empty() {
+            return Err(NodeError::Pairing("the code has no network address".into()));
+        }
+        let flow = {
+            let mut replay = lock(&self.inner.replay);
+            PairingFlow::responder(&self.inner.identity, qr.clone(), now, &mut replay)
+                .map_err(|e| NodeError::Pairing(e.to_string()))?
+        };
+        let pairing_id = self.inner.next_id();
+        let inner = self.inner.clone();
+        thread::spawn(move || {
+            let result = (|| -> Result<PeerInfo, NodeError> {
+                let mut stream = connect_any(&qr.hints.lan).ok_or(NodeError::Unreachable)?;
+                stream.set_read_timeout(Some(PAIRING_IO_TIMEOUT)).ok();
+                write_preface(&mut stream, Mode::Pairing)?;
+                inner.complete_pairing(stream, flow, pairing_id, false)
+            })();
+            inner.report_pairing(pairing_id, result);
+        });
+        Ok(pairing_id)
+    }
+
+    /// The user's answer to a [`NodeEvent::PairingCode`].
+    pub fn confirm_pairing(&self, pairing_id: u64, accept: bool) -> bool {
+        match lock(&self.inner.confirmations).remove(&pairing_id) {
+            Some(tx) => tx.send(accept).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn send_text(&self, dev_id_hex: &str, text: &str) -> Result<(), NodeError> {
+        let message = if is_single_url(text) {
+            Message::Url {
+                id: self.inner.next_id(),
+                url: text.trim().to_string(),
+            }
+        } else {
+            Message::Text {
+                id: self.inner.next_id(),
+                text: text.to_string(),
+            }
+        };
+        message
+            .validate()
+            .map_err(|e| NodeError::Transfer(e.to_string()))?;
+        let peer = self.inner.peer(dev_id_hex)?;
+        let mut conn = self.inner.connect(&peer)?;
+        conn.send(&message)?;
+        match conn.recv()? {
+            Message::Ack { .. } => {}
+            _ => return Err(NodeError::Network("no acknowledgement".into())),
+        }
+        let _ = conn.send(&Message::Close);
+        Ok(())
+    }
+
+    /// Sends files/folders in the background. Progress and the result arrive
+    /// as events with the returned transfer ID.
+    pub fn send_paths(&self, dev_id_hex: &str, paths: Vec<PathBuf>) -> Result<u64, NodeError> {
+        let sources =
+            engine::sources_from_paths(&paths).map_err(|e| NodeError::Transfer(e.to_string()))?;
+        self.send_sources(dev_id_hex, sources)
+    }
+
+    pub fn send_sources(
+        &self,
+        dev_id_hex: &str,
+        sources: Vec<Box<dyn ItemSource>>,
+    ) -> Result<u64, NodeError> {
+        if sources.is_empty() {
+            return Err(NodeError::Transfer("nothing to send".into()));
+        }
+        let peer = self.inner.peer(dev_id_hex)?;
+        let transfer_id = self.inner.next_id();
+        let inner = self.inner.clone();
+        thread::spawn(move || {
+            let info = PeerInfo::from(&peer);
+            let result = (|| -> Result<(), NodeError> {
+                let mut conn = inner.connect(&peer)?;
+                inner.events.on_event(NodeEvent::TransferStarted {
+                    transfer_id,
+                    peer: info.clone(),
+                    incoming: false,
+                    items: sources.len() as u32,
+                    total_bytes: sources.iter().map(|s| s.size()).sum(),
+                });
+                let events = inner.events.clone();
+                let mut progress = throttled(move |done, total| {
+                    events.on_event(NodeEvent::TransferProgress {
+                        transfer_id,
+                        done,
+                        total,
+                    })
+                });
+                engine::send_items(&mut conn, transfer_id, &sources, &mut progress)
+                    .map_err(|e| NodeError::Transfer(e.to_string()))?;
+                let _ = conn.send(&Message::Close);
+                Ok(())
+            })();
+            inner.events.on_event(match result {
+                Ok(()) => NodeEvent::TransferCompleted {
+                    transfer_id,
+                    peer: info,
+                    incoming: false,
+                    items: Vec::new(),
+                },
+                Err(e) => NodeEvent::TransferFailed {
+                    transfer_id,
+                    reason: e.to_string(),
+                },
+            });
+        });
+        Ok(transfer_id)
+    }
+
+    pub fn shutdown(&mut self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.listener.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn parse_dev_id(hex_id: &str) -> Result<[u8; 16], NodeError> {
+    hex::decode(hex_id)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or(NodeError::UnknownPeer)
+}
+
+fn is_single_url(text: &str) -> bool {
+    let t = text.trim();
+    (t.starts_with("https://") || t.starts_with("http://"))
+        && !t.chars().any(char::is_whitespace)
+        && t.len() <= 8 * 1024
+}
+
+/// Emits at most ~10 progress updates per second, plus the final one.
+fn throttled(mut f: impl FnMut(u64, u64)) -> impl FnMut(u64, u64) {
+    let mut last = std::time::Instant::now() - Duration::from_secs(1);
+    move |done, total| {
+        if done == total || last.elapsed() >= Duration::from_millis(100) {
+            last = std::time::Instant::now();
+            f(done, total);
+        }
+    }
+}
+
+fn connect_any(hints: &[LanHint]) -> Option<TcpStream> {
+    hints.iter().find_map(|hint| {
+        let ip: IpAddr = hint.ip.parse().ok()?;
+        let stream =
+            TcpStream::connect_timeout(&SocketAddr::new(ip, hint.port), CONNECT_TIMEOUT).ok()?;
+        stream.set_nodelay(true).ok();
+        Some(stream)
+    })
+}
+
+fn accept_loop(inner: Arc<Inner>, listener: TcpListener) {
+    while !inner.shutdown.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                let inner = inner.clone();
+                thread::spawn(move || {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_nodelay(true);
+                    inner.handle_incoming(stream, addr);
+                });
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+impl Inner {
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn lan_hints(&self) -> Vec<LanHint> {
+        let ips: Vec<IpAddr> = if self.config.advertise.is_empty() {
+            detect_lan_ip().into_iter().collect()
+        } else {
+            self.config.advertise.clone()
+        };
+        ips.into_iter()
+            .map(|ip| LanHint {
+                ip: ip.to_string(),
+                port: self.port,
+            })
+            .collect()
+    }
+
+    fn hello(&self) -> Message {
+        Message::Hello {
+            v: WIRE_VERSION,
+            name: crate::wire::truncate_utf8(&self.config.device_name, crate::wire::MAX_NAME_LEN),
+            lan: self.lan_hints(),
+        }
+    }
+
+    fn peer(&self, dev_id_hex: &str) -> Result<StoredPeer, NodeError> {
+        self.peers
+            .get(&parse_dev_id(dev_id_hex)?)
+            .ok_or(NodeError::UnknownPeer)
+    }
+
+    /// Records where a peer can be reached: what it announced, plus the
+    /// address it actually connected from (with its announced port).
+    fn learn_hints(&self, dev_id: &[u8; 16], announced: &[LanHint], seen_ip: Option<IpAddr>) {
+        let mut hints: Vec<LanHint> = Vec::new();
+        if let (Some(ip), Some(port)) = (seen_ip, announced.first().map(|h| h.port)) {
+            hints.push(LanHint {
+                ip: ip.to_string(),
+                port,
+            });
+        }
+        for hint in announced {
+            if !hints.contains(hint) {
+                hints.push(hint.clone());
+            }
+        }
+        if !hints.is_empty() {
+            let _ = self.peers.update_lan(dev_id, hints);
+        }
+    }
+
+    fn exchange_hello<S: io::Read + io::Write>(
+        &self,
+        conn: &mut Connection<S>,
+        we_speak_first: bool,
+        seen_ip: Option<IpAddr>,
+    ) -> Result<(), NodeError> {
+        if we_speak_first {
+            conn.send(&self.hello())?;
+        }
+        match conn.recv()? {
+            Message::Hello { v, lan, .. } if v == WIRE_VERSION => {
+                self.learn_hints(&conn.peer().dev_id, &lan, seen_ip);
+            }
+            Message::Hello { v, .. } => {
+                return Err(NodeError::Network(format!(
+                    "unsupported protocol version {v}"
+                )))
+            }
+            _ => return Err(NodeError::Network("expected hello".into())),
+        }
+        if !we_speak_first {
+            conn.send(&self.hello())?;
+        }
+        Ok(())
+    }
+
+    fn connect(&self, peer: &StoredPeer) -> Result<Connection<TcpStream>, NodeError> {
+        let mut stream = connect_any(&peer.lan).ok_or(NodeError::Unreachable)?;
+        stream.set_read_timeout(Some(SESSION_IO_TIMEOUT)).ok();
+        let seen = stream.peer_addr().ok().map(|a| a.ip());
+        write_preface(&mut stream, Mode::Session)?;
+        let mut conn = session_initiator(stream, &self.identity, peer)?;
+        self.exchange_hello(&mut conn, true, seen)?;
+        Ok(conn)
+    }
+
+    /// Shared by both pairing roles after the transport is connected.
+    fn complete_pairing(
+        &self,
+        mut stream: TcpStream,
+        mut flow: PairingFlow,
+        pairing_id: u64,
+        displayed_qr: bool,
+    ) -> Result<PeerInfo, NodeError> {
+        let seen = stream.peer_addr().ok().map(|a| a.ip());
+        run_pairing_handshake(&mut stream, &mut flow)?;
+        let sas = flow
+            .sas()
+            .ok_or_else(|| NodeError::Pairing("no code".into()))?
+            .to_string();
+
+        let (tx, rx) = mpsc::channel();
+        lock(&self.confirmations).insert(pairing_id, tx);
+        self.events.on_event(NodeEvent::PairingCode {
+            pairing_id,
+            sas: sas.clone(),
+        });
+        let accepted = rx.recv_timeout(CONFIRM_TIMEOUT).unwrap_or(false);
+        lock(&self.confirmations).remove(&pairing_id);
+        if !accepted {
+            flow.reject();
+            return Err(NodeError::Pairing("the code was not confirmed".into()));
+        }
+        flow.confirm(&sas)
+            .map_err(|e| NodeError::Pairing(e.to_string()))?;
+        let (mut conn, name) =
+            finish_pairing(stream, flow, &self.config.device_name).map_err(|e| match e {
+                ConnError::Closed => NodeError::Pairing("the other device did not confirm".into()),
+                other => NodeError::Pairing(other.to_string()),
+            })?;
+
+        let peer = StoredPeer {
+            dev_id: conn.peer().dev_id,
+            static_pub: conn.peer().static_pub,
+            name: clean_name(&name),
+            paired_at: now_unix(),
+            lan: Vec::new(),
+        };
+        self.peers
+            .upsert(peer.clone())
+            .map_err(|e| NodeError::Storage(e.to_string()))?;
+        // Learn the peer's listener so either side can start later sessions.
+        // The QR displayer speaks first.
+        self.exchange_hello(&mut conn, displayed_qr, seen)?;
+        let stored = self.peers.get(&peer.dev_id).unwrap_or(peer);
+        Ok(PeerInfo::from(&stored))
+    }
+
+    fn report_pairing(&self, pairing_id: u64, result: Result<PeerInfo, NodeError>) {
+        self.events.on_event(match result {
+            Ok(peer) => NodeEvent::Paired { pairing_id, peer },
+            Err(e) => NodeEvent::PairingFailed {
+                pairing_id,
+                reason: e.to_string(),
+            },
+        });
+    }
+
+    fn handle_incoming(self: &Arc<Self>, mut stream: TcpStream, addr: SocketAddr) {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+        let Ok(mode) = read_preface(&mut stream) else {
+            return;
+        };
+        match mode {
+            Mode::Pairing => {
+                let Some(qr) = lock(&self.pending_offer).take() else {
+                    return;
+                };
+                stream.set_read_timeout(Some(PAIRING_IO_TIMEOUT)).ok();
+                let pairing_id = self.next_id();
+                let result = PairingFlow::initiator(&self.identity, qr, now_unix())
+                    .map_err(|e| NodeError::Pairing(e.to_string()))
+                    .and_then(|flow| self.complete_pairing(stream, flow, pairing_id, true));
+                self.report_pairing(pairing_id, result);
+            }
+            Mode::Session => {
+                stream.set_read_timeout(Some(SESSION_IO_TIMEOUT)).ok();
+                let Ok(mut conn) =
+                    session_responder(stream, &self.identity, |key| self.peers.find_by_static(key))
+                else {
+                    return;
+                };
+                if self
+                    .exchange_hello(&mut conn, false, Some(addr.ip()))
+                    .is_err()
+                {
+                    return;
+                }
+                self.serve_session(conn);
+            }
+        }
+    }
+
+    fn serve_session(&self, mut conn: Connection<TcpStream>) {
+        let Some(peer) = self.peers.get(&conn.peer().dev_id) else {
+            return;
+        };
+        let info = PeerInfo::from(&peer);
+        loop {
+            let message = match conn.recv() {
+                Ok(m) => m,
+                Err(_) => return,
+            };
+            match message {
+                Message::Text { id, text } => {
+                    self.events.on_event(NodeEvent::TextReceived {
+                        peer: info.clone(),
+                        text,
+                    });
+                    if conn.send(&Message::Ack { id }).is_err() {
+                        return;
+                    }
+                }
+                Message::Url { id, url } => {
+                    self.events.on_event(NodeEvent::UrlReceived {
+                        peer: info.clone(),
+                        url,
+                    });
+                    if conn.send(&Message::Ack { id }).is_err() {
+                        return;
+                    }
+                }
+                Message::Offer { id, items } => {
+                    if !self.receive_offer(&mut conn, &info, id, items) {
+                        return;
+                    }
+                }
+                Message::Ping => {
+                    if conn.send(&Message::Pong).is_err() {
+                        return;
+                    }
+                }
+                Message::Close => return,
+                _ => return,
+            }
+        }
+    }
+
+    fn receive_offer(
+        &self,
+        conn: &mut Connection<TcpStream>,
+        info: &PeerInfo,
+        remote_id: u64,
+        items: Vec<crate::wire::OfferItem>,
+    ) -> bool {
+        let transfer_id = self.next_id();
+        self.events.on_event(NodeEvent::TransferStarted {
+            transfer_id,
+            peer: info.clone(),
+            incoming: true,
+            items: items.len() as u32,
+            total_bytes: items.iter().map(|i| i.size).sum(),
+        });
+        let events = self.events.clone();
+        let mut progress = throttled(move |done, total| {
+            events.on_event(NodeEvent::TransferProgress {
+                transfer_id,
+                done,
+                total,
+            })
+        });
+        let result = engine::receive_items(
+            conn,
+            remote_id,
+            &items,
+            &self.config.download_dir,
+            &mut progress,
+        );
+        let keep_going = matches!(
+            result,
+            Ok(_) | Err(TransferError::InvalidName(_)) | Err(TransferError::Integrity(_))
+        );
+        self.events.on_event(match result {
+            Ok(received) => NodeEvent::TransferCompleted {
+                transfer_id,
+                peer: info.clone(),
+                incoming: true,
+                items: received,
+            },
+            Err(e) => NodeEvent::TransferFailed {
+                transfer_id,
+                reason: e.to_string(),
+            },
+        });
+        keep_going
+    }
+}
