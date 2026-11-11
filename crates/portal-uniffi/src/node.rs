@@ -168,7 +168,9 @@ pub trait FfiNodeListener: Send + Sync {
 pub trait FfiReader: Send + Sync {
     /// Returns up to `max` bytes; an empty result means end of stream.
     fn read(&self, max: u32) -> Result<Vec<u8>, FfiError>;
-    fn close(&self);
+    /// Releases the stream. (Not `close`: that collides with Kotlin's
+    /// `AutoCloseable.close` on the generated class.)
+    fn release(&self);
 }
 
 /// One item to send that is not a plain filesystem path.
@@ -227,7 +229,7 @@ impl Read for ForeignRead {
 
 impl Drop for ForeignRead {
     fn drop(&mut self) {
-        self.0.close();
+        self.0.release();
     }
 }
 
@@ -265,6 +267,8 @@ pub struct FfiNodeConfig {
     pub listen_port: u16,
     /// Addresses to advertise; empty auto-detects the primary LAN address.
     pub advertise: Vec<String>,
+    /// Optional relay `host:port`, used when no LAN path works.
+    pub relay: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -303,6 +307,7 @@ impl PortalNode {
             .iter()
             .filter_map(|ip| ip.parse::<IpAddr>().ok())
             .collect();
+        core.relay = config.relay.filter(|r| !r.trim().is_empty());
         let node = Node::start(
             core,
             Arc::new(ForeignProtector(protector)),
@@ -438,7 +443,7 @@ mod tests {
             buf.truncate(n);
             Ok(buf)
         }
-        fn close(&self) {}
+        fn release(&self) {}
     }
     impl FfiItemSource for MemSource {
         fn name(&self) -> String {
@@ -470,6 +475,7 @@ mod tests {
                 device_name: name.into(),
                 listen_port: 0,
                 advertise: vec!["127.0.0.1".into()],
+                relay: None,
             },
             Arc::new(Xor),
             Arc::new(Events(Mutex::new(tx))),
