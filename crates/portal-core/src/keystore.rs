@@ -48,6 +48,16 @@ pub trait SecretProtector: Send + Sync {
     fn unprotect(&self, purpose: &[u8], blob: &[u8]) -> Result<Vec<u8>, KeyStoreError>;
 }
 
+impl<T: SecretProtector + ?Sized> SecretProtector for std::sync::Arc<T> {
+    fn protect(&self, purpose: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyStoreError> {
+        (**self).protect(purpose, plaintext)
+    }
+
+    fn unprotect(&self, purpose: &[u8], blob: &[u8]) -> Result<Vec<u8>, KeyStoreError> {
+        (**self).unprotect(purpose, blob)
+    }
+}
+
 pub struct FileKeyStore<P: SecretProtector> {
     dir: PathBuf,
     protector: P,
@@ -137,7 +147,7 @@ impl<P: SecretProtector> KeyStore for FileKeyStore<P> {
 
 /// Writes through a temporary file and renames it into place, so a crash
 /// never leaves a truncated key file behind.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     {
         let mut file = fs::File::create(&tmp)?;
@@ -239,12 +249,12 @@ mod dpapi {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
 
     /// Test-only protector: XOR with a fixed pad plus a purpose tag. It is not
     /// secure; it only proves the store never writes the plaintext.
-    struct TestProtector;
+    pub struct TestProtector;
 
     impl SecretProtector for TestProtector {
         fn protect(&self, purpose: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyStoreError> {
@@ -260,6 +270,12 @@ mod tests {
             Ok(body.iter().map(|b| b ^ 0xA5).collect())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::TestProtector;
+    use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

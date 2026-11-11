@@ -1,3 +1,4 @@
+pub mod conn;
 pub mod envelope;
 pub mod events;
 pub mod framing;
@@ -7,6 +8,7 @@ pub mod identity;
 pub mod keystore;
 pub mod pairing;
 pub mod pairing_flow;
+pub mod peers;
 pub mod policy;
 pub mod replay;
 pub mod rules;
@@ -15,6 +17,7 @@ pub mod spike;
 pub mod store;
 pub mod transfer;
 pub mod transport;
+pub mod wire;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

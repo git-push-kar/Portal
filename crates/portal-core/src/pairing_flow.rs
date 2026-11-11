@@ -142,6 +142,15 @@ impl PairingFlow {
         self.sas.as_deref()
     }
 
+    /// The authenticated peer, available once the SAS has been confirmed.
+    pub fn confirmed_peer(&self) -> Option<ConfirmedPeer> {
+        if self.phase == PairingPhase::Confirmed {
+            self.peer.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn qr(&self) -> &PairingQr {
         &self.qr
     }
