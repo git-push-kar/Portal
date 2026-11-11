@@ -162,7 +162,13 @@ Selection priority is LAN, hotspot, Wi-Fi Direct, WebRTC, relay, then BLE. The
 selection algorithm must honor metered/roaming restrictions and never downgrade
 to relay without a user-visible reason.
 
-Implemented today: LAN only, then relay. A node tries each stored LAN hint
+LAN discovery (`discovery.rs`): UDP beacon
+`"PRTB" || v1 || flags || port || count || tags`, one 16-byte tag per paired
+peer, `tag = BLAKE3-keyed(derive_key("portal lan beacon v1", X25519(a, B)),
+sender_dev_id || 10-minute period)`. Beacons go to the limited and /24
+broadcast addresses on port 47101 every 15 s; flag 1 asks peers to answer.
+
+Implemented today: stored LAN hints, then a discovery query, then relay. A node tries each stored LAN hint
 with a 3-second timeout and falls back to the relay if one is configured.
 Pairing never uses the relay.
 

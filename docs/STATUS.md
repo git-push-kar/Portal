@@ -49,6 +49,17 @@ Limits found while testing:
 - Windows silently removes low-level mouse hooks that answer late; the hook
   now runs on its own thread and is re-registered every 30 s.
 
+## LAN discovery (2026-11-12)
+
+Paired devices find each other again after an IP or port change, without a
+relay: UDP beacons on port 47101 carry only per-pair tags derived from the
+pair's X25519 secret, rotating every 10 minutes, so other machines on the
+network cannot tell who is there. When every stored address fails, a node
+broadcasts a query and retries within 1.5 s before trying the relay.
+Verified by `devices_find_each_other_after_address_change` (both nodes
+restart on new ports, no relay). On Android the service holds a Wi-Fi
+multicast lock so beacons are not filtered.
+
 ## What works end to end
 
 Verified on this machine:
@@ -91,7 +102,6 @@ release builds unwind instead of aborting.
 
 | Gap | Impact |
 | --- | --- |
-| No LAN discovery (mDNS) | If a peer's IP or port changes and no relay is configured, the user has to re-pair |
 | No transfer resume | An interrupted transfer starts over |
 | No Android foreground service | The phone receives only while Portal is running |
 | Relay without TLS | Payloads are end-to-end encrypted; mailbox IDs are visible on the path |

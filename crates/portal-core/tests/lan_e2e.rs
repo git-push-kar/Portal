@@ -48,6 +48,7 @@ impl TestNode {
         config.listen_port = 0;
         config.bind_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
         config.advertise = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        config.discovery_bind = None;
         let node = Node::start(
             config,
             Arc::new(XorProtector),
@@ -315,6 +316,7 @@ fn reconnect_after_restart_on_fixed_ports() {
         config.listen_port = port;
         config.bind_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
         config.advertise = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        config.discovery_bind = None;
         let node = Node::start(
             config,
             Arc::new(XorProtector),
@@ -362,6 +364,72 @@ fn reconnect_after_restart_on_fixed_ports() {
     // phone's sessions.
     assert!(laptop.node.forget_peer(&phone_id).unwrap());
     assert!(phone.node.send_text(&laptop_id, "still there?").is_err());
+
+    let _ = std::fs::remove_dir_all(laptop_root);
+    let _ = std::fs::remove_dir_all(phone_root);
+}
+
+#[test]
+fn devices_find_each_other_after_address_change() {
+    let laptop_root = temp_root("disc-laptop");
+    let phone_root = temp_root("disc-phone");
+    let laptop_beacon = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let phone_beacon = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+
+    let start = |root: &Path, name: &str, me: std::net::SocketAddr, other: std::net::SocketAddr| {
+        let (tx, rx) = channel();
+        let mut config = NodeConfig::new(root.join("data"), root.join("downloads"), name);
+        config.listen_port = 0;
+        config.bind_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        config.advertise = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        config.discovery_bind = Some(me);
+        config.discovery_targets = Some(vec![other]);
+        let node = Node::start(
+            config,
+            Arc::new(XorProtector),
+            Arc::new(Channel(Mutex::new(tx))),
+        )
+        .unwrap();
+        TestNode {
+            node,
+            events: rx,
+            root: root.to_path_buf(),
+        }
+    };
+
+    let (phone_id, laptop_id) = {
+        let laptop = start(&laptop_root, "Laptop", laptop_beacon, phone_beacon);
+        let phone = start(&phone_root, "Phone", phone_beacon, laptop_beacon);
+        pair(&laptop, &phone)
+    };
+
+    // Restart on new ephemeral ports: every stored address is now wrong and
+    // there is no relay. Discovery must find the new ports.
+    std::thread::sleep(Duration::from_millis(300));
+    let laptop = start(&laptop_root, "Laptop", laptop_beacon, phone_beacon);
+    let phone = start(&phone_root, "Phone", phone_beacon, laptop_beacon);
+    phone.node.send_text(&laptop_id, "found you").unwrap();
+    assert_eq!(
+        laptop.wait(|e| match e {
+            NodeEvent::TextReceived { text, .. } => Some(text),
+            _ => None,
+        }),
+        "found you"
+    );
+    laptop.node.send_text(&phone_id, "and you").unwrap();
+    assert_eq!(
+        phone.wait(|e| match e {
+            NodeEvent::TextReceived { text, .. } => Some(text),
+            _ => None,
+        }),
+        "and you"
+    );
 
     let _ = std::fs::remove_dir_all(laptop_root);
     let _ = std::fs::remove_dir_all(phone_root);

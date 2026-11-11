@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
  */
 class PortalService : Service() {
     private var gate: GateOverlay? = null
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +35,12 @@ class PortalService : Service() {
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
         PortalCore.startAsync(this)
+        // Lets LAN discovery beacons from paired computers reach Portal.
+        multicast = runCatching {
+            getSystemService(android.net.wifi.WifiManager::class.java)
+                .createMulticastLock("portal-discovery")
+                .apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -53,6 +60,7 @@ class PortalService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { multicast?.release() }
         gate?.detach()
         gate = null
         super.onDestroy()

@@ -52,6 +52,7 @@ fn start_advertising(root: &Path, name: &str, relay: Option<&str>, advertise: Ip
     config.listen_port = 0;
     config.bind_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     config.advertise = vec![advertise];
+    config.discovery_bind = None;
     config.relay = relay.map(str::to_string);
     let node = Node::start(
         config,

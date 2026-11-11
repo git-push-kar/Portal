@@ -71,6 +71,10 @@ pub struct NodeConfig {
     pub advertise: Vec<IpAddr>,
     /// Optional relay (`host:port`) used when no LAN path works.
     pub relay: Option<String>,
+    /// UDP address for LAN discovery beacons; None disables discovery.
+    pub discovery_bind: Option<SocketAddr>,
+    /// Where beacons are sent; None means broadcast on the discovery port.
+    pub discovery_targets: Option<Vec<SocketAddr>>,
 }
 
 impl NodeConfig {
@@ -83,6 +87,11 @@ impl NodeConfig {
             bind_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             advertise: Vec::new(),
             relay: None,
+            discovery_bind: Some(SocketAddr::from((
+                [0, 0, 0, 0],
+                crate::discovery::DEFAULT_PORT,
+            ))),
+            discovery_targets: None,
         }
     }
 }
@@ -224,11 +233,13 @@ struct Inner {
     /// can be refreshed.
     peers_generation: AtomicU64,
     relay_control: Mutex<Option<TcpStream>>,
+    discovery: Option<UdpSocket>,
 }
 
 pub struct Node {
     inner: Arc<Inner>,
     listener: Option<thread::JoinHandle<()>>,
+    discovery: Option<thread::JoinHandle<()>>,
 }
 
 fn now_unix() -> u64 {
@@ -274,6 +285,10 @@ impl Node {
             .map_err(|e| NodeError::Network(e.to_string()))?
             .port();
 
+        // Discovery is best effort: if the port is taken, run without it.
+        let discovery = config
+            .discovery_bind
+            .and_then(|addr| crate::discovery::bind(addr).ok());
         let inner = Arc::new(Inner {
             config,
             identity,
@@ -288,7 +303,19 @@ impl Node {
             shutdown: AtomicBool::new(false),
             peers_generation: AtomicU64::new(0),
             relay_control: Mutex::new(None),
+            discovery,
         });
+        let discovery_thread = if inner.discovery.is_some() {
+            let discovery_inner = inner.clone();
+            Some(
+                thread::Builder::new()
+                    .name("portal-discovery".into())
+                    .spawn(move || discovery_loop(discovery_inner))
+                    .map_err(|e| NodeError::Network(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         if inner.config.relay.is_some() {
             let relay_inner = inner.clone();
             thread::Builder::new()
@@ -304,6 +331,7 @@ impl Node {
         Ok(Self {
             inner,
             listener: Some(handle),
+            discovery: discovery_thread,
         })
     }
 
@@ -511,6 +539,10 @@ impl Node {
         if let Some(handle) = self.listener.take() {
             let _ = handle.join();
         }
+        // Wait so the discovery port is free for a restarted node.
+        if let Some(handle) = self.discovery.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -557,6 +589,49 @@ fn connect_any(hints: &[LanHint]) -> Option<TcpStream> {
         stream.set_nodelay(true).ok();
         Some(stream)
     })
+}
+
+/// Beacons every 15 s, records where paired devices are, and answers queries.
+fn discovery_loop(inner: Arc<Inner>) {
+    const INTERVAL: Duration = Duration::from_secs(15);
+    let Some(socket) = inner.discovery.as_ref() else {
+        return;
+    };
+    let mut last = std::time::Instant::now() - INTERVAL;
+    let mut buf = [0u8; 2048];
+    while !inner.shutdown.load(Ordering::SeqCst) {
+        if last.elapsed() >= INTERVAL {
+            inner.broadcast_beacon(false);
+            last = std::time::Instant::now();
+        }
+        let Ok((len, from)) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        let Some(beacon) = crate::discovery::Beacon::decode(&buf[..len]) else {
+            continue;
+        };
+        let peers = inner.peers.list();
+        let Some(peer) = beacon.sender(&inner.identity, &peers, now_unix()) else {
+            continue;
+        };
+        let found = LanHint {
+            ip: from.ip().to_string(),
+            port: beacon.port,
+        };
+        if peer.lan.first() != Some(&found) {
+            let mut lan = vec![found];
+            lan.extend(
+                peer.lan
+                    .iter()
+                    .filter(|h| h.ip != from.ip().to_string())
+                    .cloned(),
+            );
+            let _ = inner.peers.update_lan(&peer.dev_id, lan);
+        }
+        if beacon.query {
+            let _ = socket.send_to(&inner.beacon(false), from);
+        }
+    }
 }
 
 /// Keeps a registration on the relay for all paired peers and accepts knocks.
@@ -729,7 +804,13 @@ impl Inner {
             .filter(|h| !own.contains(h))
             .cloned()
             .collect();
-        let (mut stream, seen) = match connect_any(&hints) {
+        // Stored hints first; if all are stale, ask the LAN where the peer is
+        // now; then the relay.
+        let lan = connect_any(&hints).or_else(|| {
+            let fresh = self.rediscover(peer)?;
+            connect_any(&fresh)
+        });
+        let (mut stream, seen) = match lan {
             Some(stream) => {
                 let seen = stream.peer_addr().ok().map(|a| a.ip());
                 (stream, seen)
@@ -741,6 +822,64 @@ impl Inner {
         let mut conn = session_initiator(stream, &self.identity, peer)?;
         self.exchange_hello(&mut conn, true, seen)?;
         Ok(conn)
+    }
+
+    fn beacon(&self, query: bool) -> Vec<u8> {
+        crate::discovery::Beacon::ours(
+            &self.identity,
+            &self.peers.list(),
+            self.port,
+            query,
+            now_unix(),
+        )
+        .encode()
+    }
+
+    fn beacon_targets(&self) -> Vec<SocketAddr> {
+        self.config.discovery_targets.clone().unwrap_or_else(|| {
+            let port = self
+                .config
+                .discovery_bind
+                .map(|a| a.port())
+                .unwrap_or(crate::discovery::DEFAULT_PORT);
+            crate::discovery::default_targets(port, detect_lan_ip())
+        })
+    }
+
+    fn broadcast_beacon(&self, query: bool) {
+        let Some(socket) = &self.discovery else {
+            return;
+        };
+        if self.peers.list().is_empty() {
+            return;
+        }
+        let packet = self.beacon(query);
+        for target in self.beacon_targets() {
+            let _ = socket.send_to(&packet, target);
+        }
+    }
+
+    /// Asks paired devices on the LAN to announce themselves and waits up to
+    /// 1.5 s for this peer's address to change. Returns the new hints.
+    fn rediscover(&self, peer: &StoredPeer) -> Option<Vec<LanHint>> {
+        self.discovery.as_ref()?;
+        let before = self
+            .peers
+            .get(&peer.dev_id)
+            .map(|p| p.lan)
+            .unwrap_or_default();
+        self.broadcast_beacon(true);
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            if let Some(now) = self.peers.get(&peer.dev_id) {
+                if now.lan != before {
+                    let own = self.lan_hints();
+                    return Some(now.lan.into_iter().filter(|h| !own.contains(h)).collect());
+                }
+            }
+        }
+        None
     }
 
     /// Reaches a peer through the relay, if one is configured.
