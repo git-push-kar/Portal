@@ -2,9 +2,12 @@
 //! screen while anything is being dragged, and sends what is dropped into it.
 //!
 //! - A low-level mouse hook notices a left-button drag starting anywhere and
-//!   shows the gate as a faint "ghost". It never reads or blocks input; it
-//!   only posts a message to the gate window. Window moves/resizes are
-//!   ignored.
+//!   arms the gate: an invisible strip only `CEILING_PX` tall along the very
+//!   top edge of the screen. It never reads or blocks input; it only posts a
+//!   message to the gate window. Window moves/resizes are ignored.
+//! - The portal opens only when a real drag hits the ceiling (enters that
+//!   strip). It then grows to its full size under the pointer; if the drag
+//!   leaves it, it shrinks back to the strip and needs the ceiling again.
 //! - The gate is a per-pixel-alpha layered window, so only the portal shape is
 //!   hit-testable. It is a real OLE drop target: when a drag carrying files
 //!   (CF_HDROP), a link, or text enters it, the portal opens fully; dropping
@@ -95,6 +98,23 @@ static DOWN_X: AtomicI32 = AtomicI32::new(0);
 static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 /// Latest pointer x (screen coordinates) while dragging; the portal follows it.
 static CURSOR_X: AtomicI32 = AtomicI32::new(i32::MIN);
+/// Height of the armed strip at the top edge of the screen. The pointer can
+/// only reach it by pushing against the ceiling, so dragging near the top of
+/// a window never opens the portal.
+pub const CEILING_PX: i32 = 2;
+/// Height of the open portal band, in 96-DPI pixels.
+pub const OPEN_HEIGHT: f32 = 200.0;
+
+/// Window height for a gate mode: the thin ceiling strip while armed, the
+/// full band once the portal is open.
+pub fn gate_height(armed: bool, scale: f32) -> i32 {
+    if armed {
+        CEILING_PX
+    } else {
+        (OPEN_HEIGHT * scale) as i32
+    }
+}
+
 /// Alpha of the band outside the portal: invisible, but non-zero so Windows
 /// delivers drags anywhere in the band to the gate instead of the app below
 /// (for example a browser's address bar).
@@ -140,9 +160,10 @@ pub fn start(on_drop: OnDrop) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Hidden,
-    /// A mouse drag is happening somewhere. The band is invisible and only
-    /// waits: nothing is shown unless real drag-and-drop data reaches it,
-    /// so selecting text never opens the portal.
+    /// A mouse drag is happening somewhere. Only an invisible strip along
+    /// the ceiling waits: nothing is shown unless real drag-and-drop data is
+    /// pushed against the top edge, so selecting text or dragging near the
+    /// top of a window never opens the portal.
     Armed,
     /// A drag with something Portal can send is over the portal.
     Open,
@@ -386,7 +407,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// A band across the top of the monitor under the cursor, sized for its DPI.
+/// Spans the top edge of the monitor under the cursor (the real screen edge,
+/// not the work area, so a taskbar docked at the top does not hide the
+/// ceiling), sized for its DPI.
 unsafe fn place(g: &mut Gate) {
     let mut cursor = POINT::default();
     let _ = GetCursorPos(&mut cursor);
@@ -399,16 +422,16 @@ unsafe fn place(g: &mut Gate) {
     let (mut dx, mut dy) = (96u32, 96u32);
     let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     g.scale = dx as f32 / 96.0;
-    let work = info.rcWork;
-    g.width = work.right - work.left;
-    g.height = (200.0 * g.scale) as i32;
-    g.left = work.left;
-    g.top = work.top;
+    let screen = info.rcMonitor;
+    g.width = screen.right - screen.left;
+    g.left = screen.left;
+    g.top = screen.top;
 }
 
 unsafe fn set_mode(g: &mut Gate, mode: Mode) {
     let was = g.mode;
     g.mode = mode;
+    g.height = gate_height(mode == Mode::Armed, g.scale);
     if mode == Mode::Hidden {
         let _ = KillTimer(Some(g.hwnd), TIMER_ANIMATE);
         let _ = ShowWindow(g.hwnd, SW_HIDE);
@@ -758,6 +781,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        // The window is only the ceiling strip while armed, so any enter
+        // here means the drag hit the top edge of the screen.
         CURSOR_X.store(pt.x, Ordering::Relaxed);
         let ok = data.as_ref().is_some_and(|d| unsafe { offers_something(d) });
         unsafe {
@@ -780,6 +805,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
+        // Back to the ceiling strip: the drag must hit the top edge again.
         unsafe {
             with_gate(|g| {
                 if g.mode == Mode::Open {

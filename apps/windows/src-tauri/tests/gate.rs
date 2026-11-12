@@ -36,3 +36,15 @@ fn utf16_text_is_read_until_nul() {
     bytes.extend([0, 0, 0x41, 0]);
     assert_eq!(utf16_string(&bytes), "https://a.b/c");
 }
+
+#[test]
+fn armed_gate_is_only_the_ceiling_strip() {
+    use portal_desktop_lib::gate::{gate_height, CEILING_PX};
+    // Armed: only pushing against the top edge of the screen reaches it.
+    assert_eq!(gate_height(true, 1.0), CEILING_PX);
+    assert_eq!(gate_height(true, 2.0), CEILING_PX);
+    assert!(CEILING_PX <= 2);
+    // Open: the full band under the pointer.
+    assert_eq!(gate_height(false, 1.0), 200);
+    assert_eq!(gate_height(false, 1.5), 300);
+}

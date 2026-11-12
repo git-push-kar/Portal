@@ -19,7 +19,7 @@ is not.
 | Key storage | Windows DPAPI; Android Keystore (AES-GCM wrap); never plaintext |
 | Sessions | Noise IK between paired devices; replay-protected envelopes |
 | Transfers | Text, links, files, folders; BLAKE3-verified; safe names; no overwrite |
-| Drag to send | Drag anything to the top of the screen on either device: a half-circle portal opens; drop to send |
+| Drag to send | Drag anything to the top of the screen on either device (on Windows, until the pointer hits the top edge): a half-circle portal opens; drop to send |
 | Receiving | Text/links arrive as notifications with Copy; files ask first (Allow / Deny / Always allow), show progress if slow, then a “Received” notification |
 | Windows app | Portal-themed window, pairing, drop-to-send, activity feed, pop-up notifications |
 | Android app | Portal-themed app, scan/paste/link pairing, Share target, “Send files…”, gate overlay, inbox |
