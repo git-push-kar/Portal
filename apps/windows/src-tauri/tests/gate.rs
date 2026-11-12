@@ -44,9 +44,9 @@ fn armed_gate_is_only_the_ceiling_strip() {
     assert_eq!(gate_height(true, 1.0), CEILING_PX);
     assert_eq!(gate_height(true, 2.0), CEILING_PX);
     assert!(CEILING_PX <= 2);
-    // Open: the full band under the pointer.
-    assert_eq!(gate_height(false, 1.0), 200);
-    assert_eq!(gate_height(false, 1.5), 300);
+    // Open: the portal and its glow under the pointer.
+    assert_eq!(gate_height(false, 1.0), 170);
+    assert_eq!(gate_height(false, 2.0), 340);
 }
 
 #[test]
@@ -68,4 +68,16 @@ fn keepalive_task_never_stops_portal() {
     // Relaunches stay in the tray.
     assert!(background_launch(&[String::from("x"), WATCHDOG_FLAG.into()]));
     assert!(!background_launch(&[String::from("x")]));
+}
+
+#[test]
+fn open_portal_closes_once_the_pointer_drops_below_it() {
+    use portal_desktop_lib::gate::{keeps_open, PORTAL_RADIUS};
+    assert!(keeps_open(0, 1.0));
+    assert!(keeps_open(PORTAL_RADIUS as i32, 1.0));
+    assert!(!keeps_open(PORTAL_RADIUS as i32 + 1, 1.0));
+    assert!(!keeps_open(160, 1.0));
+    // Scales with DPI.
+    assert!(keeps_open(200, 2.0));
+    assert!(!keeps_open(250, 2.0));
 }

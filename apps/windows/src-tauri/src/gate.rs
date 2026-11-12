@@ -102,8 +102,18 @@ static CURSOR_X: AtomicI32 = AtomicI32::new(i32::MIN);
 /// only reach it by pushing against the ceiling, so dragging near the top of
 /// a window never opens the portal.
 pub const CEILING_PX: i32 = 2;
-/// Height of the open portal band, in 96-DPI pixels.
-pub const OPEN_HEIGHT: f32 = 200.0;
+/// Radius of the open portal, in 96-DPI pixels.
+pub const PORTAL_RADIUS: f32 = 120.0;
+/// Height of the open portal window, in 96-DPI pixels: the portal plus its
+/// glow (and the slightly larger "sent" flash).
+pub const OPEN_HEIGHT: f32 = 170.0;
+
+/// While open, the portal stays open only while the pointer is inside it
+/// vertically: dragging below its bottom edge closes it, and it then needs
+/// the ceiling again. `y` is measured from the top of the screen.
+pub fn keeps_open(y: i32, scale: f32) -> bool {
+    (y as f32) <= PORTAL_RADIUS * scale
+}
 
 /// Window height for a gate mode: the thin ceiling strip while armed, the
 /// full band once the portal is open.
@@ -482,7 +492,7 @@ pub fn render(
         _ => (hex(0x2A0610), hex(0xFF4D6D), hex(0xFFB3C1), 1.0, 1.0),   // failed
     };
     let pulse = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-    let r = 150.0 * scale * size * (1.0 + 0.025 * pulse);
+    let r = PORTAL_RADIUS * scale * size * (1.0 + 0.025 * pulse);
     let glow = 26.0 * scale;
     // Keep the whole portal on screen.
     let cx = center_x.clamp(r + glow, (width as f32 - r - glow).max(r + glow));
@@ -565,7 +575,7 @@ unsafe fn paint(g: &mut Gate) {
     } else {
         (pointer - g.left) as f32
     };
-    let r = 150.0 * g.scale;
+    let r = PORTAL_RADIUS * g.scale;
     let center = center.clamp(r, (g.width as f32 - r).max(r));
     let pixels = render(g.width, g.height, g.scale, mode_index, g.phase, center);
 
@@ -623,12 +633,12 @@ unsafe fn paint(g: &mut Gate) {
         SetTextColor(mem, COLORREF(0x00FFFFFF));
         let mut text: Vec<u16> = label.encode_utf16().collect();
         let band = (60.0 * g.scale) as i32;
-        let half = 125.0 * g.scale;
+        let half = 105.0 * g.scale;
         let mut rect = RECT {
             left: (center - half) as i32,
-            top: (70.0 * g.scale) as i32,
+            top: (34.0 * g.scale) as i32,
             right: (center + half) as i32,
-            bottom: (70.0 * g.scale) as i32 + band / 2,
+            bottom: (34.0 * g.scale) as i32 + band / 2,
         };
         DrawTextW(
             mem,
@@ -797,7 +807,15 @@ impl IDropTarget_Impl for DropTarget_Impl {
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         CURSOR_X.store(pt.x, Ordering::Relaxed);
-        let open = with_gate(|g| g.mode == Mode::Open).unwrap_or(false);
+        // Below the portal: close back to the ceiling strip (the drag then
+        // goes to whatever is under the pointer).
+        let open = with_gate(|g| {
+            if g.mode == Mode::Open && !keeps_open(pt.y - g.top, g.scale) {
+                unsafe { set_mode(g, Mode::Armed) };
+            }
+            g.mode == Mode::Open
+        })
+        .unwrap_or(false);
         unsafe {
             *effect = if open { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
