@@ -48,3 +48,22 @@ fn armed_gate_is_only_the_ceiling_strip() {
     assert_eq!(gate_height(false, 1.0), 200);
     assert_eq!(gate_height(false, 1.5), 300);
 }
+
+#[test]
+fn keepalive_task_never_stops_portal() {
+    use portal_desktop_lib::tray::{background_launch, keepalive_task_xml, WATCHDOG_FLAG};
+    let xml = keepalive_task_xml(r"C:\Apps & Co\Portal.exe", r"PC\me");
+    // Runs Portal in the tray, for this user only, at sign-in and every 5 min.
+    assert!(xml.contains(r"<Command>C:\Apps &amp; Co\Portal.exe</Command>"));
+    assert!(xml.contains(&format!("<Arguments>{WATCHDOG_FLAG}</Arguments>")));
+    assert!(xml.contains(r"<UserId>PC\me</UserId>"));
+    assert!(xml.contains("<Interval>PT5M</Interval>"));
+    // A laptop on battery, or a long uptime, must not stop it.
+    assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+    assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+    assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    assert!(xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
+    // Relaunches stay in the tray.
+    assert!(background_launch(&[String::from("x"), WATCHDOG_FLAG.into()]));
+    assert!(!background_launch(&[String::from("x")]));
+}

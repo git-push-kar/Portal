@@ -9,7 +9,8 @@
 #[doc(hidden)]
 pub mod gate;
 mod toast;
-mod tray;
+#[doc(hidden)]
+pub mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -394,16 +395,21 @@ fn open_url(url: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    if !tray::should_start(&args) {
+        return;
+    }
+    let background = tray::background_launch(&args);
     tauri::Builder::default()
         // One Portal per user: launching it again (Start menu, or the exe)
         // just brings the running one to the front.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !args.iter().any(|a| a == tray::HIDDEN_FLAG) {
+            if !tray::background_launch(&args) {
                 tray::show_main(app);
             }
         }))
         .manage(toast::ToastState::default())
-        .setup(|app| {
+        .setup(move |app| {
             let data = env_dir("LOCALAPPDATA", ".").join("Portal");
             let downloads = env_dir("USERPROFILE", ".").join("Downloads").join("Portal");
             let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
@@ -415,6 +421,8 @@ pub fn run() {
                 let _ = std::fs::create_dir_all(&data);
                 tray::set_autostart(true);
                 let _ = std::fs::write(&first_run_marker, b"1");
+            } else {
+                std::thread::spawn(tray::sync_keepalive);
             }
             let mut config = NodeConfig::new(data.clone(), downloads.clone(), &name);
             // Optional relay for when LAN is unavailable: PORTAL_RELAY or a
@@ -445,8 +453,9 @@ pub fn run() {
                 target,
             });
             tray::install(app.handle())?;
-            // Started from the Run entry: stay in the tray until opened.
-            if std::env::args().any(|a| a == tray::HIDDEN_FLAG) {
+            // Started at sign-in or by the keep-alive task: stay in the tray
+            // until opened.
+            if background {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }

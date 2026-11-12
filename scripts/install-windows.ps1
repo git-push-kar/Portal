@@ -3,7 +3,9 @@
 #   - adds a Start menu shortcut
 #   - starts Portal at sign-in, hidden in the tray, so the portal gate is
 #     always available without opening the app
-#   - starts it now
+#   - starts it now; on that start Portal adds its keep-alive scheduled task
+#     ("Portal"), which relaunches it every few minutes if it was closed
+#     or crashed (Quit from the tray menu is respected until next sign-in)
 # Pairings and keys live in %LOCALAPPDATA%\Portal and are kept.
 param([string]$Source = "")
 $ErrorActionPreference = 'Stop'
@@ -17,7 +19,9 @@ $srcDir = Split-Path -Parent $Source
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\Portal'
 $exe = Join-Path $dest 'Portal.exe'
 
-# Stop a running copy so its files can be replaced.
+# Stop a running copy so its files can be replaced (pause the keep-alive
+# task first so it does not start the old copy again meanwhile).
+& schtasks.exe /delete /tn Portal /f 2>$null | Out-Null
 Get-Process portal-desktop, Portal -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and ($_.Path -like "$dest*" -or $_.Path -like "*portal-desktop.exe") } |
     Stop-Process -Force -ErrorAction SilentlyContinue

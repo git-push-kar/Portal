@@ -32,6 +32,13 @@ A Tauri 2 app around the shared Rust node.
 Installs to `%LOCALAPPDATA%\Programs\Portal` for the current user (no admin),
 adds a Start menu shortcut, and starts Portal at every sign-in hidden in the
 tray, so the drag gate and receiving always work without opening the app.
+A per-user scheduled task named `Portal` also relaunches it (in the tray)
+every 5 minutes if it was closed or crashed; it runs on battery and is never
+time-limited. Quit from the tray menu stops it until the next sign-in.
+Install a release build (`cargo build --release`): a debug build opens a
+console window, and closing that console ends Portal. On this machine, put
+`%LOCALAPPDATA%\Tools\mingw64in` first on PATH for release builds; an
+older `dlltool` elsewhere on PATH fails with "Invalid bfd target".
 Even when run without the installer, the first run turns on Start with
 Windows (switch it off from the tray menu). Only one Portal runs at a time;
 opening it again shows the running one. `scripts/uninstall-windows.ps1`
@@ -52,7 +59,10 @@ All peer-supplied strings are inserted as text, never as markup.
 
 - **Tray:** closing the window hides Portal to the tray; it keeps receiving.
   Tray menu: Open Portal, Pair a phone, Start with Windows, Quit. Start with
-  Windows adds a per-user Run entry that launches `--hidden` (tray only).
+  Windows adds a per-user Run entry that launches `--hidden` (tray only) and
+  the keep-alive task that launches `--watchdog`. Quit writes a `quit` marker
+  in `%LOCALAPPDATA%\Portal` that `--watchdog` launches respect; any other
+  launch clears it.
 
 ## Not done yet
 
