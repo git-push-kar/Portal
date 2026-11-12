@@ -415,4 +415,16 @@ listen("portal-drag", ({ payload: ev }) => {
 $("open-downloads").addEventListener("click", () => invoke("open_downloads"));
 listen("tray-pair", () => startPairing());
 
+// Pause every animation while the window is hidden in the tray or
+// minimized: a hidden page would otherwise keep drawing frames nobody sees.
+function setAwake(awake) {
+  document.documentElement.classList.toggle("asleep", !awake);
+}
+listen("portal-visibility", ({ payload }) => setAwake(payload === true));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) setAwake(false);
+  else invoke("main_visible").then(setAwake, () => setAwake(true));
+});
+invoke("main_visible").then(setAwake, () => setAwake(true));
+
 refresh().catch((e) => setStatus(`Portal could not start: ${e}`, "error"));

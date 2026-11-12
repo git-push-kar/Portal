@@ -188,6 +188,13 @@ fn qr_svg(text: &str) -> Result<String, String> {
         .build())
 }
 
+/// Whether the main window is on screen; the page pauses its animations
+/// while it is not.
+#[tauri::command]
+fn main_visible(window: tauri::Window) -> bool {
+    window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+}
+
 #[tauri::command]
 fn set_target(portal: State<'_, Portal>, peer: Option<String>) {
     if let Ok(mut t) = portal.target.lock() {
@@ -456,9 +463,7 @@ pub fn run() {
             // Started at sign-in or by the keep-alive task: stay in the tray
             // until opened.
             if background {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
+                tray::hide_main(app.handle());
             }
             Ok(())
         })
@@ -468,7 +473,7 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();
-                    let _ = window.hide();
+                    tray::hide_main(window.app_handle());
                     return;
                 }
             }
@@ -509,7 +514,8 @@ pub fn run() {
             toast::toast_ready,
             toast::toast_resize,
             toast::toast_hide,
-            toast::copy_text
+            toast::copy_text,
+            main_visible
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portal");

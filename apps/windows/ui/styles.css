@@ -288,3 +288,10 @@ summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
   .dropzone { grid-template-columns: 1fr; justify-items: center; text-align: center; }
 }
+
+/* Hidden in the tray or minimized: no animation frames at all. */
+html.asleep *,
+html.asleep *::before,
+html.asleep *::after {
+  animation-play-state: paused !important;
+}

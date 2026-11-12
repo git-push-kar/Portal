@@ -54,6 +54,17 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = window.emit("portal-visibility", true);
+    }
+}
+
+/// Hides the main window to the tray and tells its page to stop animating:
+/// a hidden WebView2 keeps drawing CSS animations, which costs real CPU
+/// (and battery) while Portal waits in the tray.
+pub fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+        let _ = window.emit("portal-visibility", false);
     }
 }
 
