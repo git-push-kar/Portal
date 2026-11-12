@@ -90,7 +90,9 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// Task Scheduler definition for the keep-alive task: at this user's sign-in,
-/// then every 5 minutes, start Portal in the tray. It runs on battery, is
+/// then every 5 minutes, start Portal in the tray. The time trigger keeps
+/// the 5-minute checks going from the moment the task is created; a sign-in
+/// trigger alone would only start repeating at the next sign-in. It runs on battery, is
 /// never stopped for running long, and never starts a second copy.
 pub fn keepalive_task_xml(exe: &str, user: &str) -> String {
     let exe = xml_escape(exe);
@@ -111,6 +113,14 @@ pub fn keepalive_task_xml(exe: &str, user: &str) -> String {
         <StopAtDurationEnd>false</StopAtDurationEnd>
       </Repetition>
     </LogonTrigger>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2020-01-01T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">

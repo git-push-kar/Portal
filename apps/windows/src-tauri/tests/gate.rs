@@ -57,7 +57,9 @@ fn keepalive_task_never_stops_portal() {
     assert!(xml.contains(r"<Command>C:\Apps &amp; Co\Portal.exe</Command>"));
     assert!(xml.contains(&format!("<Arguments>{WATCHDOG_FLAG}</Arguments>")));
     assert!(xml.contains(r"<UserId>PC\me</UserId>"));
-    assert!(xml.contains("<Interval>PT5M</Interval>"));
+    assert_eq!(xml.matches("<Interval>PT5M</Interval>").count(), 2);
+    // Repeats start now, not only after the next sign-in.
+    assert!(xml.contains("<TimeTrigger>"));
     // A laptop on battery, or a long uptime, must not stop it.
     assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
     assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));

@@ -21,7 +21,7 @@ $exe = Join-Path $dest 'Portal.exe'
 
 # Stop a running copy so its files can be replaced (pause the keep-alive
 # task first so it does not start the old copy again meanwhile).
-& schtasks.exe /delete /tn Portal /f 2>$null | Out-Null
+if (Get-ScheduledTask -TaskName Portal -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName Portal -Confirm:$false }
 Get-Process portal-desktop, Portal -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and ($_.Path -like "$dest*" -or $_.Path -like "*portal-desktop.exe") } |
     Stop-Process -Force -ErrorAction SilentlyContinue
