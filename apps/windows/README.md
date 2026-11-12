@@ -14,7 +14,8 @@ A Tauri 2 app around the shared Rust node.
 - **Drag gate:** drag files, a link, or text up until the pointer hits the
   very top edge of the screen (the ceiling): a half-circle portal opens under
   the pointer. Drop into it to send to the selected device. Dragging near the
-  top without touching the edge, or selecting text, never opens it. It is a per-pixel-alpha layered window with
+  top without touching the edge, or selecting text, never opens it. Dragging
+  below the open portal closes it until the edge is hit again. It is a per-pixel-alpha layered window with
   its own OLE drop target; a low-level mouse hook on a dedicated thread only
   detects that a drag started. `PORTAL_GATE_DEBUG=1` prints a trace.
 - **Pop-ups:** received text/links (Copy, Open), file requests (Allow / Deny
@@ -37,7 +38,7 @@ every 5 minutes if it was closed or crashed; it runs on battery and is never
 time-limited. Quit from the tray menu stops it until the next sign-in.
 Install a release build (`cargo build --release`): a debug build opens a
 console window, and closing that console ends Portal. On this machine, put
-`%LOCALAPPDATA%\Tools\mingw64in` first on PATH for release builds; an
+`%LOCALAPPDATA%\Tools\mingw64\bin` first on PATH for release builds; an
 older `dlltool` elsewhere on PATH fails with "Invalid bfd target".
 Even when run without the installer, the first run turns on Start with
 Windows (switch it off from the tray menu). Only one Portal runs at a time;
@@ -69,4 +70,4 @@ All peer-supplied strings are inserted as text, never as markup.
 - Settings UI
 - Interactive cross-app and elevated-source (UIPI) drag verification
   ([docs/spikes/R2-windows-drag.md](../../docs/spikes/R2-windows-drag.md))
-- Installer and code signing
+- Signed installer and code signing (today: `scripts/install-windows.ps1`)
