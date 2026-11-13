@@ -1,10 +1,35 @@
 package dev.portal.app
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,12 +40,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -52,6 +74,10 @@ class ShareActivity : ComponentActivity() {
     private var directPeer: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         items.value = ShareIntentParser.parse(intent, contentResolver)
         directPeer = DirectShare.peerFrom(intent)
@@ -90,66 +116,116 @@ class ShareActivity : ComponentActivity() {
     @Composable
     private fun Screen(state: PortalState) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Send with Portal", style = MaterialTheme.typography.headlineSmall)
             val transfer = transferId.value?.let { state.transfers[it] }
+            val failed = transfer?.state?.startsWith("failed") == true || status.value?.startsWith("Could not") == true
             val through = status.value == "Sent." || transfer?.state == "done"
-            val inFlight = sending.value || (transfer != null && transfer.state != "done" && !transfer.state.startsWith("failed"))
-            // Items shrink and fade into the portal once they are on their way.
-            val suck by androidx.compose.animation.core.animateFloatAsState(
+            val inFlight = sending.value || (transfer != null && transfer.state != "done" && !failed)
+            // Items fall into the portal once they are on their way.
+            val suck by animateFloatAsState(
                 targetValue = if (inFlight || through) 0f else 1f,
-                animationSpec = androidx.compose.animation.core.tween(650),
+                animationSpec = if (inFlight || through) tween(520) else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
                 label = "suck",
             )
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                PortalRing(size = 190.dp, busy = inFlight)
-                if (through) {
-                    Text("Through the portal", style = MaterialTheme.typography.titleMedium, color = PortalCyan)
+            // The portal swells a little as things arrive in it.
+            val swell by animateFloatAsState(
+                targetValue = if (through) 1.08f else if (inFlight) 1.03f else 1f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
+                label = "swell",
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PortalRing(
+                    size = 176.dp,
+                    busy = inFlight,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = swell
+                        scaleY = swell
+                    },
+                )
+                AnimatedContent(
+                    targetState = when {
+                        through -> "Through the portal"
+                        failed -> "Did not go through"
+                        inFlight -> "Sending…"
+                        else -> ""
+                    },
+                    transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith fadeOut() },
+                    label = "headline",
+                ) { headline ->
+                    Text(
+                        headline,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = when (headline) {
+                            "Through the portal" -> PortalOk
+                            "Did not go through" -> PortalDanger
+                            else -> PortalMuted
+                        },
+                    )
                 }
             }
             val list = items.value
             if (list.isEmpty()) {
-                Text("Nothing Portal can send was shared.")
+                Text("Nothing Portal can send was shared.", color = PortalMuted)
             } else {
-                Text("${list.size} item(s)")
-                LazyColumn(
+                PortalCard(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .graphicsLayer {
-                            scaleX = 0.4f + 0.6f * suck
-                            scaleY = 0.4f + 0.6f * suck
+                            val s = 0.55f + 0.45f * suck
+                            scaleX = s
+                            scaleY = s
                             alpha = suck
-                            translationY = -260f * (1f - suck)
-                            rotationZ = 25f * (1f - suck)
+                            translationY = -180.dp.toPx() * (1f - suck)
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
                         },
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(list) { item -> ItemRow(item) }
+                    Text(
+                        if (list.size == 1) "1 item" else "${list.size} items",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PortalMuted,
+                    )
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(list) { item -> ItemRow(item) }
+                    }
                 }
             }
-            HorizontalDivider()
 
             when {
-                !state.ready -> Text("Portal core unavailable: ${state.error ?: "starting"}")
+                !state.ready -> Text("Portal core unavailable: ${state.error ?: "starting"}", color = PortalMuted)
                 state.peers.isEmpty() -> {
-                    Text("No paired device yet. Open Portal and pair with your computer first.")
+                    Text("No paired device yet. Open Portal and pair with your computer first.", color = PortalMuted)
                     OutlinedButton(onClick = {
                         startActivity(Intent(this@ShareActivity, MainActivity::class.java))
                     }) { Text("Open Portal") }
                 }
                 else -> {
-                    Text("Send to", style = MaterialTheme.typography.titleSmall)
+                    Text("Send to", style = MaterialTheme.typography.labelLarge, color = PortalMuted)
                     state.peers.forEach { PeerChoice(it) }
                 }
             }
 
-            transferId.value?.let { id -> state.transfers[id] }?.let { t ->
+            transfer?.let { t ->
                 if (t.total > 0u) {
+                    val progress by animateFloatAsState(
+                        (t.done.toDouble() / t.total.toDouble()).toFloat().coerceIn(0f, 1f),
+                        spring(stiffness = Spring.StiffnessLow),
+                        label = "progress",
+                    )
                     LinearProgressIndicator(
-                        progress = { (t.done.toDouble() / t.total.toDouble()).toFloat() },
-                        modifier = Modifier.fillMaxWidth(),
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = if (failed) PortalDanger else PortalViolet,
+                        trackColor = Color(0x14FFFFFF),
+                        strokeCap = StrokeCap.Round,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                     )
                 }
                 Text(
@@ -158,30 +234,62 @@ class ShareActivity : ComponentActivity() {
                         t.state.startsWith("failed") -> "Failed: ${t.state.removePrefix("failed: ")}"
                         else -> "Sending…"
                     },
+                    color = if (failed) PortalDanger else PortalMuted,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            status.value?.let { Text(it) }
+            status.value?.let {
+                Text(it, color = if (failed) PortalDanger else PortalMuted, style = MaterialTheme.typography.bodyMedium)
+            }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = { send() },
                     enabled = state.ready && list.isNotEmpty() && selected.value != null && !sending.value,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    shape = MaterialTheme.shapes.medium,
                 ) { Text("Send") }
-                OutlinedButton(onClick = { finish() }) { Text("Close") }
+                TextButton(onClick = { finish() }, modifier = Modifier.height(52.dp)) { Text("Close", color = PortalMuted) }
             }
         }
     }
 
     @Composable
     private fun PeerChoice(peer: FfiPeerInfo) {
-        Row(
+        val chosen = selected.value == peer.deviceIdHex
+        val border by animateColorAsState(if (chosen) PortalViolet else PortalLine, label = "border")
+        val fill by animateColorAsState(if (chosen) PortalViolet.copy(alpha = 0.12f) else PortalSurface, label = "fill")
+        val dot by animateFloatAsState(
+            if (chosen) 1f else 0f,
+            spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+            label = "dot",
+        )
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .selectable(selected = selected.value == peer.deviceIdHex) { selected.value = peer.deviceIdHex },
-            verticalAlignment = Alignment.CenterVertically,
+                .clip(MaterialTheme.shapes.medium)
+                .selectable(selected = chosen, role = Role.RadioButton) { selected.value = peer.deviceIdHex },
+            shape = MaterialTheme.shapes.medium,
+            color = fill,
+            border = BorderStroke(1.dp, border),
         ) {
-            RadioButton(selected = selected.value == peer.deviceIdHex, onClick = { selected.value = peer.deviceIdHex })
-            Text(peer.name)
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(peer.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .graphicsLayer {
+                            scaleX = dot
+                            scaleY = dot
+                        }
+                        .clip(CircleShape)
+                        .background(PortalViolet),
+                )
+            }
         }
     }
 
@@ -225,20 +333,21 @@ class ShareActivity : ComponentActivity() {
         Column(modifier = Modifier.fillMaxWidth()) {
             when (item) {
                 is SharedItem.Content -> {
-                    Text(item.displayName, style = MaterialTheme.typography.bodyLarge)
+                    Text(item.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val size = item.sizeBytes?.let { Formatter.formatShortFileSize(this@ShareActivity, it) }
                     Text(
                         listOfNotNull(item.mimeType, size).joinToString(" · ").ifEmpty { "unknown type" },
                         style = MaterialTheme.typography.bodySmall,
+                        color = PortalMuted,
                     )
                 }
                 is SharedItem.Link -> {
                     Text("Link", style = MaterialTheme.typography.bodyLarge)
-                    Text(item.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    Text(item.url, style = MaterialTheme.typography.bodySmall, color = PortalCyan, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 is SharedItem.Text -> {
                     Text(item.subject ?: "Text", style = MaterialTheme.typography.bodyLarge)
-                    Text(item.text, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                    Text(item.text, style = MaterialTheme.typography.bodySmall, color = PortalMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

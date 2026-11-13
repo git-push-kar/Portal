@@ -24,6 +24,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:theme="@style/Theme.Portal"
             android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -48,6 +49,7 @@
         <activity
             android:name=".ShareActivity"
             android:exported="true"
+            android:theme="@style/Theme.Portal"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:label="@string/share_label">

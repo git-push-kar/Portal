@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="portal_void">#FF0A0A0F</color>
+
+    <!-- Dark from the first frame: no white flash before Compose draws. -->
+    <style name="Theme.Portal" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/portal_void</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
