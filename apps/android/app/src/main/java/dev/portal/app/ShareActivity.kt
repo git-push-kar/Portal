@@ -221,7 +221,7 @@ class ShareActivity : ComponentActivity() {
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth().height(4.dp),
-                        color = if (failed) PortalDanger else PortalViolet,
+                        color = if (failed) PortalDanger else PortalAccent,
                         trackColor = Color(0x14FFFFFF),
                         strokeCap = StrokeCap.Round,
                         gapSize = 0.dp,
@@ -257,8 +257,8 @@ class ShareActivity : ComponentActivity() {
     @Composable
     private fun PeerChoice(peer: FfiPeerInfo) {
         val chosen = selected.value == peer.deviceIdHex
-        val border by animateColorAsState(if (chosen) PortalViolet else PortalLine, label = "border")
-        val fill by animateColorAsState(if (chosen) PortalViolet.copy(alpha = 0.12f) else PortalSurface, label = "fill")
+        val border by animateColorAsState(if (chosen) PortalAccent else PortalLine, label = "border")
+        val fill by animateColorAsState(if (chosen) PortalAccent.copy(alpha = 0.12f) else PortalSurface, label = "fill")
         val dot by animateFloatAsState(
             if (chosen) 1f else 0f,
             spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
@@ -287,7 +287,7 @@ class ShareActivity : ComponentActivity() {
                             scaleY = dot
                         }
                         .clip(CircleShape)
-                        .background(PortalViolet),
+                        .background(PortalAccent),
                 )
             }
         }
@@ -343,7 +343,7 @@ class ShareActivity : ComponentActivity() {
                 }
                 is SharedItem.Link -> {
                     Text("Link", style = MaterialTheme.typography.bodyLarge)
-                    Text(item.url, style = MaterialTheme.typography.bodySmall, color = PortalCyan, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(item.url, style = MaterialTheme.typography.bodySmall, color = PortalAccent2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 is SharedItem.Text -> {
                     Text(item.subject ?: "Text", style = MaterialTheme.typography.bodyLarge)

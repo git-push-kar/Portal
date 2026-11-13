@@ -118,4 +118,9 @@ listen("toast", ({ payload }) => {
 
 // Exposed for toast-files.js.
 window.portalToast = { show, remove, schedule, header, el, formatBytes, cards };
+// Pop-ups follow the theme chosen in the main window.
+const setTheme = (value) => { if (value?.theme) document.documentElement.dataset.theme = value.theme; };
+invoke("get_appearance").then(setTheme, () => {});
+listen("appearance", ({ payload }) => setTheme(payload));
+
 invoke("toast_ready");

@@ -1,13 +1,10 @@
 /* Portal pop-up notifications: quiet cards that ease in from the edge.
-   Same grade as the main window: ink, indigo, sky, a trace of warmth. */
+   Portal colours (--a, --b, --primary, …) come from themes.css. */
 :root {
   --card: #151821;
   --line: rgba(214, 224, 255, 0.1);
   --text: #e9ebf2;
   --muted: #969bab;
-  --indigo: #7b86f7;
-  --sky: #8fc7f5;
-  --danger: #ee7a8c;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
@@ -64,7 +61,7 @@ html, body {
   content: "";
   position: absolute;
   inset: -30%;
-  background: conic-gradient(from 0deg, var(--indigo), var(--sky) 24%, #1c2052 44%, #3a3f9c 58%, #c9a9b4 70%, var(--indigo) 84%, #1c2052 94%, var(--indigo));
+  background: conic-gradient(from 0deg, var(--a), var(--b) 24%, var(--shadow) 44%, color-mix(in oklab, var(--a) 45%, var(--shadow)) 58%, var(--third) 70%, var(--a) 84%, var(--shadow) 94%, var(--a));
   filter: blur(4.5px);
   opacity: 0.9;
   animation: spin 22s linear infinite;
@@ -100,7 +97,7 @@ html, body {
   user-select: text;
   color: #d3d6e0;
 }
-.body.link { color: var(--sky); font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace; font-size: 12px; }
+.body.link { color: var(--b); font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace; font-size: 12px; }
 
 .actions { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
 button.act {
@@ -117,15 +114,15 @@ button.act {
 button.act:hover { background: rgba(214, 224, 255, 0.12); }
 button.act:active { transform: scale(0.98); transition-duration: 60ms; }
 button.act.primary {
-  background: #6f7aec;
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
   font-weight: 600;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
-button.act.primary:hover { background: #7d87f3; }
+button.act.primary:hover { background: var(--primary-hover); }
 button.act.danger { color: var(--danger); background: rgba(238, 122, 140, 0.1); }
 button.act.danger:hover { background: rgba(238, 122, 140, 0.18); }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--b); outline-offset: 2px; }
 
 label.always { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 10px; cursor: pointer; }
 input[type="checkbox"] {
@@ -145,7 +142,7 @@ input[type="checkbox"]::after {
   background: #f4f5fa;
   transition: transform 260ms var(--ease);
 }
-input[type="checkbox"]:checked { background: var(--indigo); }
+input[type="checkbox"]:checked { background: var(--primary); }
 input[type="checkbox"]:checked::after { transform: translateX(12px); }
 
 .bar { height: 3px; border-radius: 3px; background: rgba(214, 224, 255, 0.08); margin-top: 12px; overflow: hidden; }
@@ -153,7 +150,7 @@ input[type="checkbox"]:checked::after { transform: translateX(12px); }
   height: 100%;
   width: 0%;
   border-radius: 3px;
-  background: linear-gradient(90deg, var(--indigo), var(--sky));
+  background: linear-gradient(90deg, var(--a), var(--b));
   transition: width 300ms var(--ease);
 }
 .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }

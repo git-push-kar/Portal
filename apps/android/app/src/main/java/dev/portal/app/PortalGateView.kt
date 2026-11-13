@@ -7,12 +7,14 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -20,9 +22,11 @@ import kotlin.math.min
  * The half-circle "portal" that hangs from the top edge while something is
  * being dragged. Purely visual; [GateOverlay] handles the drag events.
  *
- * It is a dark lens: colour flows around the inside of its rim, a hairline
- * of light holds the edge, and a soft glow spills outside it. It springs
- * open when it appears and pops when something goes through.
+ * It is a dark lens: the theme's colours drift slowly round the inside of
+ * its rim, a hairline of light holds the edge, and a faint glow spills
+ * outside it. It eases open when it appears and settles when something
+ * goes through. With the Horizon shape (see [Appearance]) the same lens is
+ * a half oval spanning the whole top edge, centred on the screen.
  */
 class PortalGateView(context: Context) : View(context) {
     enum class Mode { Hidden, Open, Hover, Sent, Failed }
@@ -33,7 +37,7 @@ class PortalGateView(context: Context) : View(context) {
             field = value
             visibility = if (value == Mode.Hidden) INVISIBLE else VISIBLE
             if (value != Mode.Hidden && was == Mode.Hidden) spring(from = 0f)
-            if (value == Mode.Sent && was != Mode.Sent && was != Mode.Hidden) spring(from = 0.9f)
+            if (value == Mode.Sent && was != Mode.Sent && was != Mode.Hidden) spring(from = 0.95f)
             invalidate()
         }
 
@@ -51,7 +55,7 @@ class PortalGateView(context: Context) : View(context) {
     private var grow = 1f
 
     private val spinner = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 2400
+        duration = 6000
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener {
@@ -66,8 +70,8 @@ class PortalGateView(context: Context) : View(context) {
         opener?.cancel()
         grow = from
         opener = ValueAnimator.ofFloat(from, 1f).apply {
-            duration = 340
-            interpolator = OvershootInterpolator(1.4f)
+            duration = 380
+            interpolator = OvershootInterpolator(0.7f)
             addUpdateListener {
                 grow = it.animatedValue as Float
                 invalidate()
@@ -82,7 +86,7 @@ class PortalGateView(context: Context) : View(context) {
     private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = 0xFFE9EBF2.toInt()
         textAlign = Paint.Align.CENTER
         textSize = 13f * resources.displayMetrics.density
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -91,7 +95,10 @@ class PortalGateView(context: Context) : View(context) {
 
     init {
         visibility = INVISIBLE
+        Appearance.init(context)
     }
+
+    private val horizon get() = Appearance.shape == GateShape.Horizon
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -123,80 +130,100 @@ class PortalGateView(context: Context) : View(context) {
 
     private fun cx(): Float {
         val r = radius()
-        if (centerX.isNaN() || width == 0) return width / 2f
+        if (horizon || centerX.isNaN() || width == 0) return width / 2f
         return centerX.coerceIn(r, (width - r).coerceAtLeast(r))
     }
 
+    /** Half the width of the open shape: the radius, or half the screen. */
+    private fun across(): Float = if (horizon) width / 2f else radius()
+
     /** True if (x, y) is inside the portal mouth. */
-    fun contains(x: Float, y: Float): Boolean =
-        hypot(x - cx(), y) <= radius() * 1.15f
+    fun contains(x: Float, y: Float): Boolean {
+        val dx = (x - cx()) / across()
+        val dy = y / radius()
+        return hypot(dx, dy) <= 1.15f
+    }
 
     override fun onDraw(canvas: Canvas) {
         if (mode == Mode.Hidden || grow <= 0.02f) return
         val cx = cx()
-        val r = radius() * grow
-        // core: the dark centre; a, b: the two colours that flow around the rim.
+        // Down and across. The portal grows from its centre; the horizon
+        // spreads down from a line along the top edge.
+        val ry = radius() * grow
+        val rx = if (horizon) across() * (0.85f + 0.15f * grow.coerceAtMost(1f)) else ry
+        val p = Appearance.palette
+        // core: the dark centre; a, b: the two colours that drift round the rim.
         val (core, a, b) = when (mode) {
-            Mode.Failed -> Triple(0xFF12070A.toInt(), 0xFFFF6B81.toInt(), 0xFFFFB199.toInt())
-            Mode.Sent -> Triple(0xFF06100E.toInt(), 0xFF4ADE9B.toInt(), 0xFF5CE1FF.toInt())
-            else -> Triple(0xFF07070C.toInt(), 0xFF8B7CFF.toInt(), 0xFF5CE1FF.toInt())
+            Mode.Failed -> Triple(0xFF120809.toInt(), p.failA.toArgb(), p.failB.toArgb())
+            Mode.Sent -> Triple(0xFF07100D.toInt(), p.sentA.toArgb(), p.sentB.toArgb())
+            else -> Triple(p.core.toArgb(), p.a.toArgb(), p.b.toArgb())
         }
+        val light = p.glint.toArgb()
         val fade = (grow.coerceIn(0f, 1f) * 255).toInt()
-        turn.setRotate(spin, cx, 0f)
 
-        // Soft glow outside the rim.
-        val reach = r + 26f * density
+        // Glow, lens and colour are drawn as circles of radius ry, stretched
+        // across into the oval for the horizon.
+        canvas.save()
+        canvas.translate(cx, 0f)
+        canvas.scale(rx / ry, 1f)
+        turn.setRotate(spin, 0f, 0f)
+
+        // Faint glow outside the rim.
+        val reach = ry + 26f * density
         glow.shader = RadialGradient(
-            cx, 0f, reach,
-            intArrayOf(withAlpha(a, 0), withAlpha(a, (96 + 40 * pulse).toInt()), withAlpha(b, 28), withAlpha(b, 0)),
-            floatArrayOf(0f, r / reach, r / reach + (1f - r / reach) * 0.45f, 1f),
+            0f, 0f, reach,
+            intArrayOf(withAlpha(a, 0), withAlpha(a, (70 + 20 * pulse).toInt()), withAlpha(b, 18), withAlpha(b, 0)),
+            floatArrayOf(0f, ry / reach, ry / reach + (1f - ry / reach) * 0.4f, 1f),
             Shader.TileMode.CLAMP,
         )
         glow.alpha = fade
-        canvas.drawCircle(cx, 0f, reach, glow)
+        canvas.drawCircle(0f, 0f, reach, glow)
 
         // Lens.
         disc.color = core
         disc.alpha = fade
-        canvas.drawCircle(cx, 0f, r, disc)
+        canvas.drawCircle(0f, 0f, ry, disc)
 
-        // Colour flowing around the lens, then shaded away towards the
-        // centre so it only hugs the inside of the rim.
-        flow.shader = SweepGradient(cx, 0f, intArrayOf(a, b, a, b, a), null).apply { setLocalMatrix(turn) }
-        flow.alpha = (fade * 0.62f).toInt()
-        canvas.drawCircle(cx, 0f, r, flow)
+        // Colour drifting round the lens, then shaded away towards the
+        // centre so it rests in a thin band inside the rim.
+        flow.shader = SweepGradient(0f, 0f, intArrayOf(a, b, a, b, a), null).apply { setLocalMatrix(turn) }
+        flow.alpha = (fade * 0.5f).toInt()
+        canvas.drawCircle(0f, 0f, ry, flow)
         shade.shader = RadialGradient(
-            cx, 0f, r,
-            intArrayOf(core, core, withAlpha(core, 170), withAlpha(core, 0)),
-            floatArrayOf(0f, 0.5f, 0.76f, 1f),
+            0f, 0f, ry,
+            intArrayOf(core, core, withAlpha(core, 190), withAlpha(core, 0)),
+            floatArrayOf(0f, 0.56f, 0.8f, 1f),
             Shader.TileMode.CLAMP,
         )
         shade.alpha = fade
-        canvas.drawCircle(cx, 0f, r, shade)
+        canvas.drawCircle(0f, 0f, ry, shade)
+        canvas.restore()
 
-        // Hairline of light on the edge.
+        // Hairline of warm light on the edge (unstretched, so it stays thin).
+        rim.strokeWidth = 1.25f * density
+        val inset = rim.strokeWidth / 2f
+        val edge = RectF(cx - rx + inset, -ry + inset, cx + rx - inset, ry - inset)
         rim.shader = SweepGradient(
             cx, 0f,
-            intArrayOf(lighten(a), lighten(b), lighten(a), lighten(b), lighten(a)),
+            intArrayOf(towards(a, light), towards(b, light), towards(a, light), towards(b, light), towards(a, light)),
             null,
-        ).apply { setLocalMatrix(turn) }
-        rim.strokeWidth = 1.5f * density
-        rim.alpha = fade
-        canvas.drawCircle(cx, 0f, r - rim.strokeWidth / 2f, rim)
+        ).apply { setLocalMatrix(Matrix().apply { setRotate(spin, cx, 0f) }) }
+        rim.alpha = (fade * 0.85f).toInt()
+        canvas.drawOval(edge, rim)
 
         // The label waits until the mouth is wide enough to hold it.
         if (label.isNotEmpty() && grow > 0.92f) {
-            canvas.drawText(label, cx, r * 0.5f, text)
+            canvas.drawText(label, cx, ry * 0.5f, text)
         }
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
-    /** Mixes a colour 45% of the way to white. */
-    private fun lighten(color: Int): Int = Color.rgb(
-        Color.red(color) + ((255 - Color.red(color)) * 0.45f).toInt(),
-        Color.green(color) + ((255 - Color.green(color)) * 0.45f).toInt(),
-        Color.blue(color) + ((255 - Color.blue(color)) * 0.45f).toInt(),
+    /** Mixes `color` 55% of the way to `light`. */
+    private fun towards(color: Int, light: Int): Int = Color.rgb(
+        Color.red(color) + ((Color.red(light) - Color.red(color)) * 0.55f).toInt(),
+        Color.green(color) + ((Color.green(light) - Color.green(color)) * 0.55f).toInt(),
+        Color.blue(color) + ((Color.blue(light) - Color.blue(color)) * 0.55f).toInt(),
     )
 }

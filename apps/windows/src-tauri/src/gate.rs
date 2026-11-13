@@ -13,6 +13,9 @@
 //!   (CF_HDROP), a link, or text enters it, the portal opens fully; dropping
 //!   sends the payload through the node.
 //! - Nothing is read from the drag until the user drops on the portal.
+//! - Its colours follow the theme chosen in the main window, and it opens
+//!   either as a half circle under the pointer ("portal") or as a half oval
+//!   spanning the whole top edge ("horizon"); see [`set_style`].
 //!
 //! Everything here runs on one dedicated STA thread with its own message
 //! loop; the rest of the app talks to it by posting messages.
@@ -21,7 +24,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, w, Ref, Result};
@@ -87,8 +90,10 @@ macro_rules! trace {
 const WM_GATE_SHOW: u32 = WM_APP + 1;
 const WM_GATE_HIDE: u32 = WM_APP + 2;
 const WM_GATE_OUTCOME: u32 = WM_APP + 3;
+const WM_GATE_PREVIEW: u32 = WM_APP + 4;
 const TIMER_ANIMATE: usize = 1;
 const TIMER_CLOSE: usize = 2;
+const TIMER_PREVIEW: usize = 3;
 
 static GATE_HWND: AtomicIsize = AtomicIsize::new(0);
 // Mouse-gesture state shared between the hook thread and the gate thread.
@@ -136,6 +141,60 @@ pub fn set_label(text: &str) {
     if let Ok(mut l) = LABEL.lock() {
         *l = text.to_string();
     }
+}
+
+/// Colour themes, in the order the main window lists them.
+pub const THEMES: [&str; 6] = ["indigo", "teal", "ember", "orchid", "mono", "ocean"];
+/// Gate shapes: a half circle under the pointer, or a half oval spanning
+/// the whole top edge of the screen.
+pub const SHAPES: [&str; 2] = ["portal", "horizon"];
+
+/// The shape the gate opens into.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Shape {
+    #[default]
+    Portal,
+    Horizon,
+}
+
+/// How the gate looks: an index into [`THEMES`] and a shape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Style {
+    pub theme: u8,
+    pub shape: Shape,
+}
+
+impl Style {
+    /// Builds a style from the names in [`THEMES`] and [`SHAPES`]; unknown
+    /// names fall back to the defaults.
+    pub fn named(theme: &str, shape: &str) -> Style {
+        Style {
+            theme: THEMES.iter().position(|t| *t == theme).unwrap_or(0) as u8,
+            shape: if shape == "horizon" { Shape::Horizon } else { Shape::Portal },
+        }
+    }
+}
+
+static THEME: AtomicU8 = AtomicU8::new(0);
+static SHAPE: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the gate's theme and shape (called when the user changes them).
+pub fn set_style(style: Style) {
+    THEME.store(style.theme, Ordering::Relaxed);
+    SHAPE.store((style.shape == Shape::Horizon) as u8, Ordering::Relaxed);
+}
+
+fn current_style() -> Style {
+    Style {
+        theme: THEME.load(Ordering::Relaxed),
+        shape: if SHAPE.load(Ordering::Relaxed) == 1 { Shape::Horizon } else { Shape::Portal },
+    }
+}
+
+/// Opens the gate for a moment without a drag, then shows the "sent" look,
+/// so the user can see the chosen appearance.
+pub fn preview() {
+    post_to_gate(WM_GATE_PREVIEW);
 }
 
 /// Shows the result of the last drop on the portal, then closes it.
@@ -386,6 +445,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = SetTimer(Some(hwnd), TIMER_CLOSE, 350, None);
             LRESULT(0)
         }
+        WM_GATE_PREVIEW => {
+            with_gate(|g| {
+                if g.mode == Mode::Hidden {
+                    let mut cursor = POINT::default();
+                    let _ = GetCursorPos(&mut cursor);
+                    CURSOR_X.store(cursor.x, Ordering::Relaxed);
+                    place(g);
+                    set_mode(g, Mode::Open);
+                    let _ = SetTimer(Some(hwnd), TIMER_PREVIEW, 1600, None);
+                }
+            });
+            LRESULT(0)
+        }
         WM_GATE_OUTCOME => {
             let outcome = if wparam.0 == 1 { Mode::Sent } else { Mode::Failed };
             with_gate(|g| set_mode(g, outcome));
@@ -406,6 +478,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             paint(g);
                         }
                     });
+                }
+                TIMER_PREVIEW => {
+                    let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
+                    // A real drag that arrived meanwhile takes over.
+                    let shown = with_gate(|g| {
+                        let idle = g.mode == Mode::Open && !DRAGGING.load(Ordering::Relaxed);
+                        if idle {
+                            set_mode(g, Mode::Sent);
+                        }
+                        idle
+                    });
+                    if shown == Some(true) {
+                        let _ = SetTimer(Some(hwnd), TIMER_CLOSE, 1100, None);
+                    }
                 }
                 TIMER_CLOSE => {
                     let _ = KillTimer(Some(hwnd), TIMER_CLOSE);
@@ -513,13 +599,39 @@ struct Look {
     size: f32,
 }
 
-/// Graded like the main window: ink centre, indigo and sky on the rim, and
-/// a warm highlight on the edge.
-fn look(mode_index: u8) -> Look {
-    let (core, a, b, light, size) = match mode_index {
-        2 => (0x07100D, 0x6DD3A6, 0x8FC7F5, 0xF2FFF8, 1.05), // sent
-        3 => (0x120809, 0xEE7A8C, 0xF3C3A4, 0xFFF1EA, 1.0),  // failed
-        _ => (0x07080D, 0x7B86F7, 0x8FC7F5, 0xFFF6EE, 1.0),  // open
+/// One colour theme: the open portal (centre, two rim colours, edge light)
+/// and the rim colours for "sent" and "failed".
+struct Palette {
+    core: u32,
+    a: u32,
+    b: u32,
+    light: u32,
+    sent: (u32, u32),
+    failed: (u32, u32),
+}
+
+/// In the order of [`THEMES`]; the main window's themes.css matches these.
+const PALETTES: [Palette; 6] = [
+    // Indigo dawn: indigo and sky, a warm edge.
+    Palette { core: 0x07080D, a: 0x7B86F7, b: 0x8FC7F5, light: 0xFFF6EE, sent: (0x6DD3A6, 0x8FC7F5), failed: (0xEE7A8C, 0xF3C3A4) },
+    // Aurora teal: "sent" is sky, so it does not blend into the teal rim.
+    Palette { core: 0x060C0E, a: 0x4FD1C5, b: 0x7FB7FF, light: 0xE8FFF6, sent: (0x8FC7F5, 0xD4ECFF), failed: (0xEE7A8C, 0xF3C3A4) },
+    // Ember: "failed" is a deeper red, so it stands apart from the orange.
+    Palette { core: 0x0D0708, a: 0xFF9A6B, b: 0xFFC98A, light: 0xFFF1E0, sent: (0x6DD3A6, 0xB8E8A0), failed: (0xE5484D, 0xFF8A80) },
+    // Orchid dusk.
+    Palette { core: 0x0A0710, a: 0xB08CFF, b: 0xF2A6D8, light: 0xFFEFF8, sent: (0x6DD3A6, 0x8FC7F5), failed: (0xEE7A8C, 0xF3C3A4) },
+    // Mono glass: nearly colourless, so only results carry colour.
+    Palette { core: 0x08090C, a: 0xC9D1E6, b: 0x8E9AB8, light: 0xFFFFFF, sent: (0x6DD3A6, 0xA8EBCB), failed: (0xEE7A8C, 0xF3C3A4) },
+    // Deep ocean.
+    Palette { core: 0x050810, a: 0x3F8CFF, b: 0x56D8F5, light: 0xEAF6FF, sent: (0x6DD3A6, 0x56D8F5), failed: (0xEE7A8C, 0xF3C3A4) },
+];
+
+fn look(theme: u8, mode_index: u8) -> Look {
+    let p = &PALETTES[(theme as usize).min(PALETTES.len() - 1)];
+    let (core, (a, b), light, size) = match mode_index {
+        2 => (0x07100D, p.sent, 0xF2FFF8, 1.05),
+        3 => (0x120809, p.failed, 0xFFF1EA, 1.0),
+        _ => (p.core, (p.a, p.b), p.light, 1.0),
     };
     Look { core: hex(core), a: hex(a), b: hex(b), light: hex(light), size }
 }
@@ -560,16 +672,45 @@ pub fn render_frame(
     render_blend(width, height, scale, mode_index, mode_index, 1.0, phase, center_x, grow)
 }
 
-/// Renders the portal part-way (`mix`, 0 to 1) between the looks of two
-/// modes, so a result fades in instead of switching.
-///
-/// The portal is a dark lens hanging from the top edge: a thin band of
-/// colour drifts around the inside of its rim, a hairline of warm light
-/// holds the edge, and a faint glow spills outside it.
+/// Renders the default style part-way (`mix`, 0 to 1) between the looks of
+/// two modes, so a result fades in instead of switching.
 pub fn render_blend(
     width: i32,
     height: i32,
     scale: f32,
+    from_index: u8,
+    mode_index: u8,
+    mix: f32,
+    phase: f32,
+    center_x: f32,
+    grow: f32,
+) -> Vec<u8> {
+    render_styled(
+        width,
+        height,
+        scale,
+        Style::default(),
+        from_index,
+        mode_index,
+        mix,
+        phase,
+        center_x,
+        grow,
+    )
+}
+
+/// Renders the gate in `style` into premultiplied BGRA.
+///
+/// The portal is a dark lens hanging from the top edge: a thin band of
+/// colour drifts around the inside of its rim, a hairline of warm light
+/// holds the edge, and a faint glow spills outside it. The horizon is the
+/// same lens stretched into a half oval from one side of the screen to the
+/// other; it opens by spreading down from a line along the top edge.
+pub fn render_styled(
+    width: i32,
+    height: i32,
+    scale: f32,
+    style: Style,
     from_index: u8,
     mode_index: u8,
     mix: f32,
@@ -588,61 +729,91 @@ pub fn render_blend(
     }
     let mix = mix.clamp(0.0, 1.0);
     let Look { core, a, b, light, size } = if from_index == 0 || from_index == mode_index {
-        look(mode_index)
+        look(style.theme, mode_index)
     } else {
         // Smoothstep, so the change has no hard start or stop.
-        blend(look(from_index), look(mode_index), mix * mix * (3.0 - 2.0 * mix))
+        blend(
+            look(style.theme, from_index),
+            look(style.theme, mode_index),
+            mix * mix * (3.0 - 2.0 * mix),
+        )
     };
     let pulse = (phase * TAU).sin() * 0.5 + 0.5;
-    let full = PORTAL_RADIUS * scale * size * (1.0 + 0.01 * pulse);
-    let r = full * grow;
     let glow = 30.0 * scale;
-    // Keep the whole (fully open) portal on screen.
-    let cx = center_x.clamp(full + glow, (width as f32 - full - glow).max(full + glow));
-    let spin = phase * TAU;
+    let depth_px = PORTAL_RADIUS * scale * size * (1.0 + 0.01 * pulse);
+    let horizon = style.shape == Shape::Horizon;
+    // Semi-axes (across, down) of the shape as drawn now, and its centre.
+    let (ra, rb, cx) = if horizon {
+        let half = width as f32 / 2.0;
+        (half * (0.85 + 0.15 * grow.min(1.0)), depth_px * grow, half)
+    } else {
+        // Keep the whole (fully open) portal on screen.
+        let lo = depth_px + glow;
+        let cx = center_x.clamp(lo, (width as f32 - lo).max(lo));
+        (depth_px * grow, depth_px * grow, cx)
+    };
     let opacity = grow.clamp(0.0, 1.0);
-    let reach = r + glow + 1.0;
-    let x0 = ((cx - reach).floor() as i32).max(0);
-    let x1 = ((cx + reach).ceil() as i32).min(width);
-    let y1 = (reach.ceil() as i32).min(height);
+    let spin = phase * TAU;
+    let (cs, ss) = (spin.cos(), spin.sin());
+    let (c2s, s2s) = ((2.0 * spin).cos(), (2.0 * spin).sin());
+    let x0 = ((cx - ra - glow - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + ra + glow + 1.0).ceil() as i32).min(width);
+    let y1 = ((rb + glow + 1.0).ceil() as i32).min(height);
     let hairline = 1.25 * scale;
 
     for y in 0..y1 {
         for x in x0..x1 {
             let fx = x as f32 + 0.5 - cx;
             let fy = y as f32 + 0.5;
-            let d = (fx * fx + fy * fy).sqrt();
-            if d >= reach {
+            // Normalised radius: 0 at the centre, 1 on the rim.
+            let (u, v) = (fx / ra, fy / rb);
+            let n2 = u * u + v * v;
+            let n = n2.sqrt();
+            // Distance to the rim in pixels, negative inside: exact for the
+            // circle, first-order for the oval (accurate near the rim).
+            let sd = if horizon {
+                let (gx, gy) = (fx / (ra * ra), fy / (rb * rb));
+                let g = 2.0 * (gx * gx + gy * gy).sqrt();
+                if g > 1e-6 { (n2 - 1.0) / g } else { -rb }
+            } else {
+                (fx * fx + fy * fy).sqrt() - ra
+            };
+            if sd >= glow {
                 continue;
             }
-            let angle = fy.atan2(fx);
+            // Twice the angle round the rim, as sine and cosine (no trig per
+            // pixel: the horizon covers the whole width of the screen).
+            let (c1, s1) = if n > 1e-6 { (u / n, v / n) } else { (1.0, 0.0) };
+            let (s2a, c2a) = (2.0 * s1 * c1, c1 * c1 - s1 * s1);
             // The rim colour drifts between the two hues as it goes round.
-            let flow = 0.5 + 0.5 * (angle * 2.0 - spin).sin();
+            let flow = 0.5 + 0.5 * (s2a * cs - c2a * ss);
             let hue = lerp(a, b, flow);
             let mut color = hue;
             let mut alpha = 0.0f32;
 
             // Faint glow outside the rim, falling off quickly.
-            if d >= r {
-                let t = 1.0 - (d - r) / glow;
+            if sd >= 0.0 {
+                let t = 1.0 - sd / glow;
                 alpha = t * t * t * t * (0.24 + 0.06 * pulse);
             }
             // Body with anti-aliased edge.
-            let cover = (r - d + 0.5).clamp(0.0, 1.0);
+            let cover = (0.5 - sd).clamp(0.0, 1.0);
             if cover > 0.0 {
-                let t = (d / r).clamp(0.0, 1.0);
+                let t = n.min(1.0);
                 // Colour rests in a thin band inside the rim and thins out
                 // in slow waves; most of the lens stays dark.
-                let wave = 0.6 + 0.4 * (angle * 2.0 + spin * 2.0).sin();
+                let wave = 0.6 + 0.4 * (s2a * c2s + c2a * s2s);
                 let t2 = t * t;
                 let hug = t2 * t2 * t * (0.3 + 0.3 * wave);
                 let mut body = lerp(core, hue, hug);
                 // A barely-there inner ring gives the lens depth.
                 let ring = (t - 0.62) / 0.07;
-                let depth = (-ring * ring).exp() * 0.06 * (0.5 + 0.5 * (angle * 2.0 + spin).cos());
-                body = lerp(body, b, depth);
+                if ring.abs() < 4.0 {
+                    let turn = 0.5 + 0.5 * (c2a * cs - s2a * ss);
+                    body = lerp(body, b, (-ring * ring).exp() * 0.06 * turn);
+                }
                 // Hairline of warm light on the edge.
-                let edge = (1.0 - (d - (r - hairline * 0.6)).abs() / hairline).clamp(0.0, 1.0);
+                let edge = (1.0 - (sd + hairline * 0.6).abs() / hairline).clamp(0.0, 1.0);
                 body = lerp(body, lerp(hue, light, 0.55), edge * 0.8);
                 color = lerp(color, body, cover);
                 alpha = alpha * (1.0 - cover) + cover;
@@ -680,17 +851,24 @@ unsafe fn paint(g: &mut Gate) {
     } else {
         (pointer - g.left) as f32
     };
+    let style = current_style();
     let r = PORTAL_RADIUS * g.scale;
-    let center = center.clamp(r, (g.width as f32 - r).max(r));
+    // The horizon always spans the screen; the portal follows the pointer.
+    let center = if style.shape == Shape::Horizon {
+        g.width as f32 / 2.0
+    } else {
+        center.clamp(r, (g.width as f32 - r).max(r))
+    };
     let grow = if g.mode == Mode::Open {
         open_spring(g.opened.elapsed().as_secs_f32() * 1000.0)
     } else {
         1.0
     };
-    let pixels = render_blend(
+    let pixels = render_styled(
         g.width,
         g.height,
         g.scale,
+        style,
         index(g.previous),
         mode_index,
         mix,

@@ -119,3 +119,43 @@ fn result_colours_fade_in_from_the_open_portal() {
     assert!(half != open && half != sent);
     assert!(half.chunks_exact(4).all(|c| c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]));
 }
+
+#[test]
+fn horizon_spans_the_top_edge_end_to_end() {
+    use portal_desktop_lib::gate::{render_styled, Shape, Style};
+    let (w, h) = (1600, 170);
+    let horizon = Style { theme: 0, shape: Shape::Horizon };
+    let alpha = |px: &[u8], x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
+    // The pointer position does not matter: it is centred and full width.
+    let px = render_styled(w, h, 1.0, horizon, 1, 1, 1.0, 0.25, 100.0, 1.0);
+    assert_eq!(alpha(&px, w / 2, 100), 255, "deep in the middle");
+    assert!(alpha(&px, 3, 0) > BAND_ALPHA, "reaches the left edge");
+    assert!(alpha(&px, w - 4, 0) > BAND_ALPHA, "reaches the right edge");
+    assert_eq!(alpha(&px, w / 2, 160), BAND_ALPHA, "ends above the bottom of the band");
+    // Premultiplied, and every state fits inside the window.
+    assert!(px.chunks_exact(4).all(|c| c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]));
+    for mode in [1, 2, 3] {
+        let px = render_styled(w, h, 1.0, horizon, mode, mode, 1.0, 0.25, 800.0, 1.02);
+        assert!((0..w).all(|x| alpha(&px, x, h - 1) == BAND_ALPHA), "mode {mode} is clipped");
+    }
+    // Opening: it spreads down from a thin line along the top.
+    let early = render_styled(w, h, 1.0, horizon, 1, 1, 1.0, 0.25, 800.0, 0.2);
+    assert_eq!(alpha(&early, w / 2, 60), BAND_ALPHA);
+    assert!(alpha(&early, w / 2, 5) > BAND_ALPHA);
+}
+
+#[test]
+fn every_theme_has_its_own_colours() {
+    use portal_desktop_lib::gate::{render_styled, Shape, Style, THEMES};
+    let frames: Vec<Vec<u8>> = (0..THEMES.len() as u8)
+        .map(|theme| render_styled(600, 170, 1.0, Style { theme, shape: Shape::Portal }, 1, 1, 1.0, 0.25, 300.0, 1.0))
+        .collect();
+    for i in 0..frames.len() {
+        for j in i + 1..frames.len() {
+            assert!(frames[i] != frames[j], "{} and {} look the same", THEMES[i], THEMES[j]);
+        }
+    }
+    // Names map to indices; unknown names fall back to the default.
+    assert_eq!(Style::named("ember", "horizon"), Style { theme: 2, shape: Shape::Horizon });
+    assert_eq!(Style::named("nope", "nope"), Style::default());
+}

@@ -46,6 +46,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -55,41 +57,43 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 
-val PortalViolet = Color(0xFF8B7CFF)
-val PortalCyan = Color(0xFF5CE1FF)
-val PortalPink = Color(0xFFF08CFF)
-val PortalVoid = Color(0xFF0A0A0F)
-val PortalSurface = Color(0xFF121219)
-val PortalRaised = Color(0xFF191922)
-val PortalLine = Color(0x12FFFFFF)
-val PortalMuted = Color(0xFF9797A8)
-val PortalOk = Color(0xFF4ADE9B)
-val PortalDanger = Color(0xFFFF6B81)
+/** The chosen theme's two rim colours (see [Appearance]). */
+val PortalAccent: Color get() = Appearance.palette.a
+val PortalAccent2: Color get() = Appearance.palette.b
+val PortalVoid = Color(0xFF0B0C11)
+val PortalSurface = Color(0xFF111319)
+val PortalRaised = Color(0xFF171A22)
+val PortalLine = Color(0x12D6E0FF)
+val PortalMuted = Color(0xFF969BAB)
+val PortalOk = Color(0xFF6DD3A6)
+val PortalDanger: Color get() = Appearance.palette.danger
 
-private val PortalColors = darkColorScheme(
-    primary = PortalViolet,
-    onPrimary = Color(0xFF0E0B24),
-    primaryContainer = Color(0xFF2A2456),
-    onPrimaryContainer = Color(0xFFE4E0FF),
-    secondary = PortalCyan,
-    onSecondary = Color(0xFF00151A),
-    secondaryContainer = Color(0xFF23233A),
-    onSecondaryContainer = Color(0xFFEDEDF3),
-    tertiary = PortalCyan,
+private val PortalText = Color(0xFFE9EBF2)
+
+private fun portalColors(p: PortalPalette) = darkColorScheme(
+    primary = p.primary,
+    onPrimary = p.onPrimary,
+    primaryContainer = lerp(p.a, PortalVoid, 0.72f),
+    onPrimaryContainer = lerp(p.a, Color.White, 0.75f),
+    secondary = p.b,
+    onSecondary = PortalVoid,
+    secondaryContainer = Color(0xFF1F2330),
+    onSecondaryContainer = PortalText,
+    tertiary = p.b,
     background = PortalVoid,
-    onBackground = Color(0xFFEDEDF3),
+    onBackground = PortalText,
     surface = PortalSurface,
-    onSurface = Color(0xFFEDEDF3),
-    surfaceVariant = Color(0xFF22222D),
+    onSurface = PortalText,
+    surfaceVariant = Color(0xFF1F2330),
     onSurfaceVariant = PortalMuted,
     surfaceContainerLowest = PortalVoid,
     surfaceContainerLow = PortalSurface,
     surfaceContainer = PortalSurface,
     surfaceContainerHigh = PortalRaised,
-    surfaceContainerHighest = Color(0xFF22222D),
-    outline = Color(0x33FFFFFF),
-    outlineVariant = Color(0x1AFFFFFF),
-    error = PortalDanger,
+    surfaceContainerHighest = Color(0xFF1F2330),
+    outline = Color(0x33D6E0FF),
+    outlineVariant = Color(0x1AD6E0FF),
+    error = p.danger,
     onError = Color(0xFF2A0610),
 )
 
@@ -113,25 +117,29 @@ private val PortalType = Typography().run {
 }
 
 /**
- * Quiet graphite surfaces with one soft wash of colour at the top. Content
+ * Ink surfaces with one soft wash of the theme's colour at the top. Content
  * is kept clear of the status bar, navigation bar, and keyboard.
  */
 @Composable
 fun PortalTheme(content: @Composable BoxScope.() -> Unit) {
-    MaterialTheme(colorScheme = PortalColors, shapes = PortalShapes, typography = PortalType) {
+    val context = LocalContext.current
+    remember { Appearance.init(context) }
+    val palette = Appearance.palette
+    val colors = remember(palette) { portalColors(palette) }
+    MaterialTheme(colorScheme = colors, shapes = PortalShapes, typography = PortalType) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(PortalVoid)
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(PortalViolet.copy(alpha = 0.18f), Color.Transparent),
+                        colors = listOf(palette.a.copy(alpha = 0.11f), Color.Transparent),
                         center = Offset(760f, -160f),
                         radius = 1300f,
                     ),
                 ),
         ) {
-            CompositionLocalProvider(LocalContentColor provides PortalColors.onBackground) {
+            CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
                 Box(modifier = Modifier.fillMaxSize().safeDrawingPadding(), content = content)
             }
         }
@@ -139,15 +147,16 @@ fun PortalTheme(content: @Composable BoxScope.() -> Unit) {
 }
 
 /**
- * The portal: a dark lens with colour drifting around the inside of its rim,
- * held by a hairline of light. `busy` speeds the drift up and runs a comet
- * around the edge while something goes through.
+ * The portal: a dark lens with the theme's colours drifting slowly round the
+ * inside of its rim, held by a hairline of light. `busy` speeds the drift up
+ * and runs a soft arc of light round the edge while something goes through.
  */
 @Composable
 fun PortalRing(size: Dp, busy: Boolean = false, modifier: Modifier = Modifier) {
+    val palette = Appearance.palette
     // Degrees per second; eased so the portal never jumps between speeds.
-    val speed by animateFloatAsState(if (busy) 150f else 34f, tween(700), label = "speed")
-    val comet by animateFloatAsState(if (busy) 1f else 0f, tween(350), label = "comet")
+    val speed by animateFloatAsState(if (busy) 52f else 16f, tween(900), label = "speed")
+    val arc by animateFloatAsState(if (busy) 1f else 0f, tween(500), label = "arc")
     var angle by remember { mutableFloatStateOf(0f) }
     var seconds by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
@@ -157,20 +166,20 @@ fun PortalRing(size: Dp, busy: Boolean = false, modifier: Modifier = Modifier) {
             val dt = (now - last) / 1e9f
             last = now
             angle = (angle + speed * dt) % 360f
-            seconds = (seconds + dt) % 5f
+            seconds = (seconds + dt) % 7f
         }
     }
     Canvas(modifier = modifier.size(size)) {
         val half = this.size.minDimension / 2f
         val c = center
         val r = half * 0.8f
-        val breathe = 0.5f + 0.5f * sin(seconds * 2f * PI.toFloat() / 5f)
+        val breathe = 0.5f + 0.5f * sin(seconds * 2f * PI.toFloat() / 7f)
 
-        // Halo outside the lens.
+        // Faint halo outside the lens.
         drawCircle(
             Brush.radialGradient(
-                0.55f to PortalViolet.copy(alpha = 0.30f + 0.10f * breathe),
-                0.8f to PortalCyan.copy(alpha = 0.07f),
+                0.55f to palette.a.copy(alpha = 0.2f + 0.06f * breathe),
+                0.8f to palette.b.copy(alpha = 0.05f),
                 1f to Color.Transparent,
                 center = c,
                 radius = half,
@@ -181,27 +190,27 @@ fun PortalRing(size: Dp, busy: Boolean = false, modifier: Modifier = Modifier) {
         // Lens: three soft lights orbiting behind a dark centre.
         val lens = Path().apply { addOval(androidx.compose.ui.geometry.Rect(c, r)) }
         clipPath(lens) {
-            drawCircle(Color(0xFF06060B), radius = r, center = c)
-            val lights = listOf(PortalViolet to 0f, PortalCyan to 125f, PortalPink to 235f)
+            drawCircle(palette.core, radius = r, center = c)
+            val lights = listOf(palette.a to 0f, palette.b to 125f, palette.third to 235f)
             for ((color, offset) in lights) {
                 val a = (angle + offset) * PI.toFloat() / 180f
-                val at = Offset(c.x + cos(a) * r * 0.78f, c.y + sin(a) * r * 0.78f)
+                val at = Offset(c.x + cos(a) * r * 0.8f, c.y + sin(a) * r * 0.8f)
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(color.copy(alpha = 0.95f), color.copy(alpha = 0.35f), Color.Transparent),
+                        listOf(color.copy(alpha = 0.8f), color.copy(alpha = 0.25f), Color.Transparent),
                         center = at,
-                        radius = r * 0.95f,
+                        radius = r * 0.9f,
                     ),
-                    radius = r * 0.95f,
+                    radius = r * 0.9f,
                     center = at,
                 )
             }
             drawCircle(
                 Brush.radialGradient(
-                    0f to Color(0xFF05050A),
-                    0.38f to Color(0xFF05050A),
-                    0.56f to Color(0xD905050A),
-                    0.82f to Color(0x4005050A),
+                    0f to palette.core,
+                    0.42f to palette.core,
+                    0.6f to palette.core.copy(alpha = 0.88f),
+                    0.84f to palette.core.copy(alpha = 0.3f),
                     1f to Color.Transparent,
                     center = c,
                     radius = r,
@@ -211,17 +220,27 @@ fun PortalRing(size: Dp, busy: Boolean = false, modifier: Modifier = Modifier) {
             )
         }
 
-        // Hairline.
+        // Hairline, brightest at the top.
         val hair = (1.dp.toPx()).coerceAtLeast(half * 0.012f)
-        drawCircle(Color.White.copy(alpha = 0.3f), radius = r - hair / 2f, center = c, style = Stroke(hair))
+        drawCircle(
+            Brush.verticalGradient(
+                listOf(palette.glint.copy(alpha = 0.45f), Color.White.copy(alpha = 0.1f)),
+                startY = c.y - r,
+                endY = c.y + r,
+            ),
+            radius = r - hair / 2f,
+            center = c,
+            style = Stroke(hair),
+        )
 
-        // Comet around the rim while busy.
-        if (comet > 0.01f) {
-            rotate(angle * 2f, c) {
+        // Soft arc of light round the rim while busy.
+        if (arc > 0.01f) {
+            rotate(angle * 3f, c) {
                 drawArc(
                     brush = Brush.sweepGradient(
                         0f to Color.Transparent,
-                        0.3f to Color.White.copy(alpha = comet),
+                        0.22f to palette.b.copy(alpha = 0.35f * arc),
+                        0.3f to palette.glint.copy(alpha = 0.9f * arc),
                         0.301f to Color.Transparent,
                         1f to Color.Transparent,
                         center = c,
@@ -231,7 +250,7 @@ fun PortalRing(size: Dp, busy: Boolean = false, modifier: Modifier = Modifier) {
                     useCenter = false,
                     topLeft = Offset(c.x - r, c.y - r),
                     size = Size(r * 2, r * 2),
-                    style = Stroke(width = hair * 2.2f, cap = StrokeCap.Round),
+                    style = Stroke(width = hair * 1.8f, cap = StrokeCap.Round),
                 )
             }
         }
@@ -267,13 +286,13 @@ fun Modifier.springIn(index: Int = 0): Modifier = composed {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(index.coerceIn(0, 8) * 45L)
-        progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow))
+        progress.animateTo(1f, spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow))
     }
     graphicsLayer {
         val p = progress.value
         alpha = p.coerceIn(0f, 1f)
-        translationY = (1f - p) * 14.dp.toPx()
-        val s = 0.97f + 0.03f * p
+        translationY = (1f - p) * 8.dp.toPx()
+        val s = 0.985f + 0.015f * p
         scaleX = s
         scaleY = s
     }

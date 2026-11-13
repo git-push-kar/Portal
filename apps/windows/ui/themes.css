@@ -1,0 +1,89 @@
+/* Portal colour themes. Loaded after styles.css / toast.css by the main
+   window and the pop-ups; <html data-theme="…"> picks one. Any element can
+   carry data-theme too, which is how the Appearance dialog previews each
+   theme on its own swatch. The drag gate's PALETTES in gate.rs match these.
+
+   --a, --b   the two colours that drift round the portal's rim
+   --shadow   the dark band in the rim
+   --third    a third tone in the rim
+   --glint    the light on the rim's hairline */
+
+:root,
+[data-theme="indigo"] {
+  --a: #7b86f7;
+  --b: #8fc7f5;
+  --shadow: #1c2052;
+  --third: #c9a9b4;
+  --glint: #fff6ee;
+  --a-rgb: 123, 134, 247;
+  --primary: #6f7aec;
+  --primary-hover: #7d87f3;
+  --on-primary: #ffffff;
+  --danger: #ee7a8c;
+}
+
+[data-theme="teal"] {
+  --a: #4fd1c5;
+  --b: #7fb7ff;
+  --shadow: #0f2a3a;
+  --third: #2e6f8e;
+  --glint: #e8fff6;
+  --a-rgb: 79, 209, 197;
+  --primary: #3fb8ad;
+  --primary-hover: #52c6bb;
+  --on-primary: #04211e;
+  --danger: #ee7a8c;
+}
+
+[data-theme="ember"] {
+  --a: #ff9a6b;
+  --b: #ffc98a;
+  --shadow: #3a1620;
+  --third: #d9707a;
+  --glint: #fff1e0;
+  --a-rgb: 255, 154, 107;
+  --primary: #f0875a;
+  --primary-hover: #f7976c;
+  --on-primary: #2a0e05;
+  /* Deeper red, so failure stands apart from the orange. */
+  --danger: #e5484d;
+}
+
+[data-theme="orchid"] {
+  --a: #b08cff;
+  --b: #f2a6d8;
+  --shadow: #2a1848;
+  --third: #7f6bd6;
+  --glint: #ffeff8;
+  --a-rgb: 176, 140, 255;
+  --primary: #9a78f0;
+  --primary-hover: #a888f5;
+  --on-primary: #ffffff;
+  --danger: #ee7a8c;
+}
+
+[data-theme="mono"] {
+  --a: #c9d1e6;
+  --b: #8e9ab8;
+  --shadow: #1a1e2a;
+  --third: #5c6782;
+  --glint: #ffffff;
+  --a-rgb: 201, 209, 230;
+  --primary: #d5dbe9;
+  --primary-hover: #e3e8f2;
+  --on-primary: #12151d;
+  --danger: #ee7a8c;
+}
+
+[data-theme="ocean"] {
+  --a: #3f8cff;
+  --b: #56d8f5;
+  --shadow: #0a1c44;
+  --third: #2a5bd7;
+  --glint: #eaf6ff;
+  --a-rgb: 63, 140, 255;
+  --primary: #3a7ff0;
+  --primary-hover: #4b8cf5;
+  --on-primary: #ffffff;
+  --danger: #ee7a8c;
+}

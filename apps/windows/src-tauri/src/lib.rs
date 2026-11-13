@@ -12,7 +12,7 @@ mod toast;
 #[doc(hidden)]
 pub mod tray;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use portal_core::keystore::DpapiProtector;
@@ -25,6 +25,8 @@ use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 struct Portal {
     node: Arc<Node>,
     downloads: PathBuf,
+    /// %LOCALAPPDATA%\Portal: identity, peers, and appearance.json.
+    data: PathBuf,
     /// Device the drag gate sends to (the one selected in the main window).
     target: Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -39,6 +41,50 @@ fn gate_target(node: &Node, chosen: &std::sync::Mutex<Option<String>>) -> Option
         .find(|p| Some(&p.dev_id_hex) == wanted.as_ref())
         .or(peers.first())
         .cloned()
+}
+
+/// The chosen colour theme and drag gate shape, kept in appearance.json.
+/// Missing or unknown values fall back to the first of each list.
+fn load_appearance(data: &Path) -> Value {
+    let saved: Value = std::fs::read_to_string(data.join("appearance.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let pick = |key: &str, names: &[&str]| {
+        let name = saved.get(key).and_then(Value::as_str).filter(|n| names.contains(n));
+        name.unwrap_or(names[0]).to_string()
+    };
+    json!({ "theme": pick("theme", &gate::THEMES), "gate": pick("gate", &gate::SHAPES) })
+}
+
+fn apply_appearance(value: &Value) {
+    let name = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    gate::set_style(gate::Style::named(&name("theme"), &name("gate")));
+}
+
+#[tauri::command]
+fn get_appearance(portal: State<'_, Portal>) -> Value {
+    load_appearance(&portal.data)
+}
+
+/// Saves the appearance, applies it to the drag gate, and tells every
+/// window (the pop-ups follow the theme too).
+#[tauri::command]
+fn set_appearance(app: AppHandle, portal: State<'_, Portal>, theme: String, gate: String) -> Result<Value, String> {
+    if !gate::THEMES.contains(&theme.as_str()) || !gate::SHAPES.contains(&gate.as_str()) {
+        return Err(format!("Unknown appearance: {theme}, {gate}"));
+    }
+    let value = json!({ "theme": theme, "gate": gate });
+    std::fs::write(portal.data.join("appearance.json"), value.to_string()).map_err(|e| e.to_string())?;
+    apply_appearance(&value);
+    let _ = app.emit("appearance", &value);
+    Ok(value)
+}
+
+/// Opens the drag gate briefly so the chosen look can be seen.
+#[tauri::command]
+fn preview_gate() {
+    gate::preview();
 }
 
 fn refresh_gate_label(node: &Node, chosen: &std::sync::Mutex<Option<String>>) {
@@ -448,6 +494,7 @@ pub fn run() {
             let node = Arc::new(node);
             let target = Arc::new(std::sync::Mutex::new(None));
             refresh_gate_label(&node, &target);
+            apply_appearance(&load_appearance(&data));
             {
                 let (app, node, target) = (app.handle().clone(), node.clone(), target.clone());
                 gate::start(Arc::new(move |item| {
@@ -457,6 +504,7 @@ pub fn run() {
             app.manage(Portal {
                 node,
                 downloads,
+                data,
                 target,
             });
             tray::install(app.handle())?;
@@ -515,7 +563,10 @@ pub fn run() {
             toast::toast_resize,
             toast::toast_hide,
             toast::copy_text,
-            main_visible
+            main_visible,
+            get_appearance,
+            set_appearance,
+            preview_gate
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portal");

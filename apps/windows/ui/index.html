@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Portal</title>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="themes.css" />
   </head>
   <body>
     <div class="app">
@@ -27,6 +28,7 @@
 
         <div class="sidebar-footer">
           <button class="link" id="open-downloads">Open received files</button>
+          <button class="link" id="open-appearance">Appearance</button>
           <div class="muted small listen"><span class="dot" aria-hidden="true"></span><span id="listen-info"></span></div>
         </div>
       </aside>
@@ -118,6 +120,33 @@
         <h2 id="pair-result-title"></h2>
         <p class="muted" id="pair-result-text"></p>
         <div class="actions"><button class="primary" id="pair-done">OK</button></div>
+      </div>
+    </dialog>
+
+    <dialog id="appearance-dialog">
+      <div class="dialog-body">
+        <h2>Appearance</h2>
+        <p class="muted">Colours for the portal in this window, in pop-ups, and at the top of your screen.</p>
+        <h3 id="themes-label">Colour</h3>
+        <div class="themes" id="themes" role="radiogroup" aria-labelledby="themes-label"></div>
+        <h3 id="shapes-label">Drag gate</h3>
+        <div class="shapes" role="radiogroup" aria-labelledby="shapes-label">
+          <label class="shape-option">
+            <input class="visually-hidden" type="radio" name="gate" value="portal" />
+            <span class="screen" aria-hidden="true"><i class="shape half-circle"></i></span>
+            <span><strong>Portal</strong><span class="muted small">A half circle that opens under your pointer</span></span>
+          </label>
+          <label class="shape-option">
+            <input class="visually-hidden" type="radio" name="gate" value="horizon" />
+            <span class="screen" aria-hidden="true"><i class="shape half-oval"></i></span>
+            <span><strong>Horizon</strong><span class="muted small">A half oval across the whole top edge</span></span>
+          </label>
+        </div>
+        <p class="status small" id="appearance-status" role="status"></p>
+        <div class="actions">
+          <button type="button" class="ghost" id="preview-gate">Preview at the top of the screen</button>
+          <button type="button" class="primary" id="appearance-done">Done</button>
+        </div>
       </div>
     </dialog>
 

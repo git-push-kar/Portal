@@ -270,6 +270,12 @@ class MainActivity : ComponentActivity() {
                 PairCard(first = false)
             }
 
+            AppearanceCard(
+                canPreview = gateEnabled.value,
+                onPreview = { GatePreview.show(this@MainActivity) },
+                modifier = Modifier.springIn(5),
+            )
+
             RelayCard()
 
             TextButton(
@@ -457,7 +463,7 @@ class MainActivity : ComponentActivity() {
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxWidth().height(4.dp),
-                    color = if (failed) PortalDanger else PortalViolet,
+                    color = if (failed) PortalDanger else PortalAccent,
                     trackColor = Color(0x14FFFFFF),
                     strokeCap = StrokeCap.Round,
                     gapSize = 0.dp,
@@ -480,7 +486,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 is InboxItem.Link -> {
-                    Text(item.url, maxLines = 3, overflow = TextOverflow.Ellipsis, color = PortalCyan)
+                    Text(item.url, maxLines = 3, overflow = TextOverflow.Ellipsis, color = PortalAccent2)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // Opening is always an explicit user action.
                         FilledTonalButton(onClick = { open(Uri.parse(item.url), null) }) { Text("Open") }

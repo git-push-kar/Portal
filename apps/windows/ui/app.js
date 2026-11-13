@@ -531,6 +531,65 @@ listen("portal-drag", ({ payload: ev }) => {
 });
 
 $("open-downloads").addEventListener("click", () => invoke("open_downloads"));
+
+// ---------------------------------------------------------------- appearance
+
+const THEMES = [
+  { id: "indigo", name: "Indigo dawn" },
+  { id: "teal", name: "Aurora teal" },
+  { id: "ember", name: "Ember" },
+  { id: "orchid", name: "Orchid dusk" },
+  { id: "mono", name: "Mono glass" },
+  { id: "ocean", name: "Deep ocean" },
+];
+const appearance = { theme: "indigo", gate: "portal" };
+
+function applyAppearance(value) {
+  Object.assign(appearance, value);
+  document.documentElement.dataset.theme = appearance.theme;
+  try { localStorage.setItem("portal-theme", appearance.theme); } catch {}
+  for (const input of document.querySelectorAll("#appearance-dialog input[type=radio]")) {
+    input.checked = input.value === appearance[input.name];
+  }
+}
+
+// Each swatch carries its own data-theme, so it shows that theme's portal.
+$("themes").replaceChildren(...THEMES.map((t) =>
+  el("label", { class: "theme-option", "data-theme": t.id },
+    el("input", { class: "visually-hidden", type: "radio", name: "theme", value: t.id }),
+    el("span", { class: "portal mini", "aria-hidden": "true" }, el("i", { class: "aurora" }), el("i", { class: "rim" })),
+    t.name)));
+
+async function chooseAppearance(change) {
+  const before = { ...appearance };
+  applyAppearance(change);
+  try {
+    applyAppearance(await invoke("set_appearance", { theme: appearance.theme, gate: appearance.gate }));
+    $("appearance-status").textContent = "";
+  } catch (e) {
+    applyAppearance(before);
+    $("appearance-status").dataset.kind = "error";
+    $("appearance-status").textContent = `Could not save: ${e}`;
+  }
+}
+
+$("appearance-dialog").addEventListener("change", (e) => {
+  if (e.target.type === "radio") chooseAppearance({ [e.target.name]: e.target.value });
+});
+$("open-appearance").addEventListener("click", () => {
+  applyAppearance({});
+  $("appearance-dialog").showModal();
+  // Start on the chosen theme rather than the first swatch.
+  document.querySelector("#themes input:checked")?.focus();
+});
+$("appearance-done").addEventListener("click", () => $("appearance-dialog").close());
+$("preview-gate").addEventListener("click", () => invoke("preview_gate"));
+listen("appearance", ({ payload }) => applyAppearance(payload));
+try {
+  const cached = localStorage.getItem("portal-theme");
+  if (cached) document.documentElement.dataset.theme = cached;
+} catch {}
+invoke("get_appearance").then(applyAppearance, () => {});
 listen("tray-pair", () => startPairing());
 
 // Pause every animation while the window is hidden in the tray or

@@ -8,7 +8,10 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 
-/** Shows the gate in its open, then hover, state for a few seconds (debug aid). */
+/**
+ * Shows the gate at the top of the screen for a few seconds: open, then the
+ * "sent" look, so the chosen appearance can be seen without a drag.
+ */
 object GatePreview {
     fun show(context: Context) {
         if (!Settings.canDrawOverlays(context)) return
@@ -27,7 +30,10 @@ object GatePreview {
         ).apply { gravity = Gravity.TOP }
         wm.addView(view, params)
         val main = Handler(Looper.getMainLooper())
-        main.postDelayed({ view.mode = PortalGateView.Mode.Hover }, 2500)
-        main.postDelayed({ runCatching { wm.removeView(view) } }, 5000)
+        main.postDelayed({
+            view.label = "Sent through the portal"
+            view.mode = PortalGateView.Mode.Sent
+        }, 1800)
+        main.postDelayed({ runCatching { wm.removeView(view) } }, 3200)
     }
 }

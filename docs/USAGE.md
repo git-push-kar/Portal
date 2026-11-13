@@ -21,7 +21,7 @@ security design see the [threat model](THREAT_MODEL.md).
 5. [Send from the PC](#5-send-from-the-pc)
 6. [Send from the phone](#6-send-from-the-phone)
 7. [Receive](#7-receive)
-8. [Paired devices](#8-paired-devices)
+8. [Paired devices and appearance](#8-paired-devices-and-appearance)
 9. [Portal in the background](#9-portal-in-the-background)
 10. [Using a relay (different networks)](#10-using-a-relay-different-networks)
 11. [Where things are stored](#11-where-things-are-stored)
@@ -244,7 +244,7 @@ sections in the Android app, list recent text, links, and files. On Windows,
 
 ---
 
-## 8. Paired devices
+## 8. Paired devices and appearance
 
 **Windows**, in the **Devices** list:
 
@@ -252,8 +252,8 @@ sections in the Android app, list recent text, links, and files. On Windows,
   clipboard.
 - **Always allow files**: accept files from that device without asking
   (unsafe file types still ask).
-- **Forget** (Remove this device): unpair. To send again you must pair
-  again.
+- **Forget**: unpair. The button changes to **Forget?**; click it again
+  within 3 seconds to confirm. To send again you must pair again.
 
 **Android**, in **Paired**:
 
@@ -261,6 +261,25 @@ sections in the Android app, list recent text, links, and files. On Windows,
 
 Forgetting a device on one side does not automatically remove it on the
 other; forget it on both if you are getting rid of a device.
+
+### Appearance
+
+**Windows:** click **Appearance** at the bottom of the sidebar.
+**Android:** tap **Appearance** near the bottom of the home screen.
+
+- **Colour**: one of six themes for the portal, buttons, and pop-ups:
+  Indigo dawn (default), Aurora teal, Ember, Orchid dusk, Mono glass, and
+  Deep ocean. The same six exist on both devices, so you can match them.
+- **Drag gate**: what opens when you drag something to the top of the
+  screen.
+  - **Portal**: a half circle that opens under your pointer or finger.
+  - **Horizon**: a half oval across the whole top edge of the screen.
+    You can drop anywhere along it.
+- **Preview at the top of the screen** opens the gate for a moment, then
+  shows its "sent" colours. On Android this needs the portal gate to be on.
+
+Changes apply immediately and are remembered. Each device keeps its own
+choice.
 
 ---
 
@@ -333,6 +352,7 @@ Portal still prefers a direct connection whenever one is available.
 | Device identity and pairings | `%LOCALAPPDATA%\Portal`, encrypted with Windows DPAPI | App-private storage, encrypted with an Android Keystore key |
 | App | `%LOCALAPPDATA%\Programs\Portal` | Installed app |
 | Relay setting | `%LOCALAPPDATA%\Portal\relay.txt` | App settings |
+| Appearance | `%LOCALAPPDATA%\Portal\appearance.json` | App settings |
 
 Identity and pairings are never stored unencrypted and are not included in
 Android backups.
