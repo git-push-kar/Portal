@@ -81,3 +81,41 @@ fn open_portal_closes_once_the_pointer_drops_below_it() {
     assert!(keeps_open(200, 2.0));
     assert!(!keeps_open(250, 2.0));
 }
+
+#[test]
+fn portal_springs_open_from_nothing() {
+    use portal_desktop_lib::gate::{open_spring, render_frame};
+    // Starts closed, overshoots a little, settles fully open.
+    assert!(open_spring(0.0) < 0.05);
+    assert!((open_spring(10_000.0) - 1.0).abs() < 1e-6);
+    let peak = (0..400).map(|ms| open_spring(ms as f32)).fold(0.0f32, f32::max);
+    assert!(peak > 1.0 && peak < 1.03, "barely visible overshoot, got {peak}");
+    // Mid-spring the portal is smaller, and the band still catches drops.
+    let (w, h) = (1600, 200);
+    let alpha = |px: &[u8], x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
+    let small = render_frame(w, h, 1.0, 1, 0.0, 800.0, 0.4);
+    assert_eq!(alpha(&small, 800, 100), BAND_ALPHA, "below the small portal");
+    assert!(alpha(&small, 800, 5) > BAND_ALPHA);
+    let closed = render_frame(w, h, 1.0, 1, 0.0, 800.0, 0.0);
+    assert!(closed.chunks_exact(4).all(|c| c == [0, 0, 0, BAND_ALPHA]));
+    // The spring overshoot and the "sent" flash both fit inside the window.
+    for (mode, grow) in [(1, peak), (2, 1.0)] {
+        let px = render_frame(w, 170, 1.0, mode, 0.25, 800.0, grow);
+        assert!((0..w).all(|x| alpha(&px, x, 169) == BAND_ALPHA), "mode {mode} is clipped");
+    }
+}
+
+#[test]
+fn result_colours_fade_in_from_the_open_portal() {
+    use portal_desktop_lib::gate::{render_blend, render_frame};
+    let (w, h) = (800, 170);
+    let open = render_frame(w, h, 1.0, 1, 0.25, 400.0, 1.0);
+    let sent = render_frame(w, h, 1.0, 2, 0.25, 400.0, 1.0);
+    // The ends of the fade are exactly the two looks.
+    assert_eq!(render_blend(w, h, 1.0, 1, 2, 0.0, 0.25, 400.0, 1.0), open);
+    assert_eq!(render_blend(w, h, 1.0, 1, 2, 1.0, 0.25, 400.0, 1.0), sent);
+    // Half-way is neither, and still premultiplied.
+    let half = render_blend(w, h, 1.0, 1, 2, 0.5, 0.25, 400.0, 1.0);
+    assert!(half != open && half != sent);
+    assert!(half.chunks_exact(4).all(|c| c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]));
+}

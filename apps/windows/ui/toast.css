@@ -1,12 +1,14 @@
-/* Portal pop-up notifications: cards that emerge from a glowing ring. */
+/* Portal pop-up notifications: quiet cards that ease in from the edge.
+   Same grade as the main window: ink, indigo, sky, a trace of warmth. */
 :root {
-  --void: #0b0716;
-  --card: rgba(20, 12, 40, 0.94);
-  --text: #f1edff;
-  --muted: #a99bd6;
-  --violet: #7c4dff;
-  --cyan: #4de8ff;
-  --danger: #ff4d6d;
+  --card: #151821;
+  --line: rgba(214, 224, 255, 0.1);
+  --text: #e9ebf2;
+  --muted: #969bab;
+  --indigo: #7b86f7;
+  --sky: #8fc7f5;
+  --danger: #ee7a8c;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
 }
@@ -18,8 +20,10 @@ html, body {
   background: transparent;
   color: var(--text);
   font-size: 13px;
+  line-height: 1.4;
   overflow: hidden;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
 
 .stack {
@@ -28,48 +32,64 @@ html, body {
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .toast {
   position: relative;
   background: var(--card);
   border-radius: 16px;
-  padding: 14px 14px 12px 64px;
-  border: 1px solid rgba(124, 77, 255, 0.45);
-  box-shadow: 0 0 0 1px rgba(77, 232, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.55),
-    0 0 26px rgba(124, 77, 255, 0.35);
-  animation: emerge 380ms cubic-bezier(0.2, 0.9, 0.2, 1.2);
+  padding: 14px 14px 14px 60px;
+  border: 1px solid var(--line);
+  /* The window has no shadow of its own and clips at its edge: keep it tight. */
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 246, 238, 0.05);
+  animation: enter 420ms var(--ease) backwards;
   overflow: hidden;
 }
+.toast.leaving { animation: leave 220ms cubic-bezier(0.4, 0, 1, 1) forwards; }
 
-.toast.leaving { animation: vanish 260ms ease-in forwards; }
-
-/* The ring the content came through. */
+/* A small portal: the thing the content came through. */
 .ring {
   position: absolute;
-  left: 12px;
+  left: 14px;
   top: 14px;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: radial-gradient(circle, #12052e 0 40%, var(--violet) 70%, transparent 72%);
-  box-shadow: 0 0 14px var(--violet), inset 0 0 10px var(--cyan);
+  overflow: hidden;
+  background: #07080d;
+  box-shadow: 0 0 0 1px rgba(214, 224, 255, 0.2);
+}
+.ring::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  background: conic-gradient(from 0deg, var(--indigo), var(--sky) 24%, #1c2052 44%, #3a3f9c 58%, #c9a9b4 70%, var(--indigo) 84%, #1c2052 94%, var(--indigo));
+  filter: blur(4.5px);
+  opacity: 0.9;
+  animation: spin 22s linear infinite;
 }
 .ring::after {
   content: "";
   position: absolute;
-  inset: 3px;
+  inset: 0;
   border-radius: 50%;
-  border: 2px solid transparent;
-  border-top-color: var(--cyan);
-  border-left-color: rgba(77, 232, 255, 0.4);
-  animation: spin 1.6s linear infinite;
+  background: radial-gradient(circle, #07080d 0 26%, rgba(7, 8, 13, 0.85) 42%, transparent 72%);
 }
-.toast.failed .ring { background: radial-gradient(circle, #2a0610 0 40%, var(--danger) 70%, transparent 72%); box-shadow: 0 0 14px var(--danger); }
+.toast.failed .ring::before { background: conic-gradient(from 0deg, var(--danger), #5c2030, #f3c3a4 60%, var(--danger)); animation: none; }
 
-.title { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
-.title .close { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.title { font-weight: 600; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; letter-spacing: -0.005em; }
+.title .close {
+  flex: none;
+  width: 22px; height: 22px; margin: -3px -4px 0 0;
+  display: grid; place-items: center;
+  background: none; border: none; border-radius: 7px;
+  color: var(--muted); cursor: pointer; font-size: 11px; padding: 0;
+  opacity: 0;
+  transition: opacity 160ms, background 160ms, color 160ms;
+}
+.toast:hover .close, .title .close:focus-visible { opacity: 1; }
+.title .close:hover { background: rgba(214, 224, 255, 0.1); color: var(--text); }
 .from { color: var(--muted); font-size: 12px; margin-top: 1px; }
 .body {
   margin-top: 8px;
@@ -78,47 +98,78 @@ html, body {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
+  color: #d3d6e0;
 }
-.body.link { color: var(--cyan); font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+.body.link { color: var(--sky); font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace; font-size: 12px; }
 
-.actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.actions { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
 button.act {
   font: inherit;
+  font-weight: 500;
   color: var(--text);
-  background: rgba(124, 77, 255, 0.18);
-  border: 1px solid rgba(124, 77, 255, 0.6);
-  border-radius: 999px;
-  padding: 5px 14px;
+  background: rgba(214, 224, 255, 0.07);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 6px 14px;
   cursor: pointer;
+  transition: background 180ms, transform 200ms var(--ease);
 }
-button.act:hover { background: rgba(124, 77, 255, 0.35); }
-button.act.primary { background: linear-gradient(90deg, var(--violet), #5a7dff); border-color: transparent; font-weight: 600; }
-button.act.danger { border-color: rgba(255, 77, 109, 0.7); background: rgba(255, 77, 109, 0.12); }
-label.always { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-top: 8px; }
+button.act:hover { background: rgba(214, 224, 255, 0.12); }
+button.act:active { transform: scale(0.98); transition-duration: 60ms; }
+button.act.primary {
+  background: #6f7aec;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+button.act.primary:hover { background: #7d87f3; }
+button.act.danger { color: var(--danger); background: rgba(238, 122, 140, 0.1); }
+button.act.danger:hover { background: rgba(238, 122, 140, 0.18); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
 
-.bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); margin-top: 10px; overflow: hidden; }
+label.always { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 10px; cursor: pointer; }
+input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  width: 30px; height: 18px; margin: 0;
+  border-radius: 999px;
+  background: rgba(214, 224, 255, 0.14);
+  position: relative;
+  cursor: pointer;
+  transition: background 220ms var(--ease);
+}
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute; top: 3px; left: 3px;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #f4f5fa;
+  transition: transform 260ms var(--ease);
+}
+input[type="checkbox"]:checked { background: var(--indigo); }
+input[type="checkbox"]:checked::after { transform: translateX(12px); }
+
+.bar { height: 3px; border-radius: 3px; background: rgba(214, 224, 255, 0.08); margin-top: 12px; overflow: hidden; }
 .bar > div {
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, var(--violet), var(--cyan));
-  box-shadow: 0 0 8px var(--cyan);
-  transition: width 150ms linear;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--indigo), var(--sky));
+  transition: width 300ms var(--ease);
 }
-.meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
 
-.files { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.files { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; color: #d3d6e0; }
 .files li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files .warn { color: var(--danger); }
 
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes emerge {
-  from { opacity: 0; transform: scale(0.6) translateY(20px); filter: blur(6px); }
-  to { opacity: 1; transform: none; filter: none; }
+@keyframes enter {
+  from { opacity: 0; transform: translateX(16px); }
 }
-@keyframes vanish {
-  to { opacity: 0; transform: scale(0.7); filter: blur(6px); }
+@keyframes leave {
+  to { opacity: 0; transform: translateX(12px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .toast, .toast.leaving, .ring::after { animation: none; }
+  .toast, .toast.leaving, .ring::before { animation: none; }
 }

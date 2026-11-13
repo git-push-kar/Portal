@@ -185,6 +185,11 @@ struct Gate {
     hwnd: HWND,
     mode: Mode,
     phase: f32,
+    /// When the portal last opened; drives the spring it opens with.
+    opened: std::time::Instant,
+    /// The look being left and when; the result colours fade in from it.
+    previous: Mode,
+    changed: std::time::Instant,
     width: i32,
     height: i32,
     scale: f32,
@@ -233,6 +238,9 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
             hwnd,
             mode: Mode::Hidden,
             phase: 0.0,
+            opened: std::time::Instant::now(),
+            previous: Mode::Hidden,
+            changed: std::time::Instant::now(),
             width: 10,
             height: 10,
             scale: 1.0,
@@ -394,7 +402,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_ANIMATE => {
                     with_gate(|g| {
                         if g.mode != Mode::Armed {
-                            g.phase = (g.phase + 0.065) % 1.0;
+                            g.phase = (g.phase + PHASE_STEP) % 1.0;
                             paint(g);
                         }
                     });
@@ -447,10 +455,17 @@ unsafe fn set_mode(g: &mut Gate, mode: Mode) {
         let _ = ShowWindow(g.hwnd, SW_HIDE);
         return;
     }
+    if mode == Mode::Open && was != Mode::Open {
+        g.opened = std::time::Instant::now();
+    }
+    if mode != was {
+        g.previous = was;
+        g.changed = std::time::Instant::now();
+    }
     paint(g);
     if was == Mode::Hidden {
         let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetTimer(Some(g.hwnd), TIMER_ANIMATE, 50, None);
+        let _ = SetTimer(Some(g.hwnd), TIMER_ANIMATE, FRAME_MS, None);
     }
 }
 
@@ -469,7 +484,57 @@ fn hex(v: u32) -> Rgb {
     )
 }
 
-/// Renders the portal into premultiplied BGRA. Pure function, also used in tests.
+/// Animation frame interval and how far the phase moves per frame: one
+/// full cycle of the drifting rim takes about 6 s.
+const FRAME_MS: u32 = 16;
+const PHASE_STEP: f32 = FRAME_MS as f32 / 6000.0;
+/// How long the portal takes to ease open.
+const OPEN_MS: f32 = 380.0;
+/// How long the colours take to turn into the sent or failed look.
+const TINT_MS: f32 = 260.0;
+
+/// Size of the portal `ms` after it opened: a damped ease that overshoots
+/// by under 2% and settles at 1.
+pub fn open_spring(ms: f32) -> f32 {
+    let t = (ms / OPEN_MS).clamp(0.0, 1.0);
+    let u = t - 1.0;
+    // Ease-out-back with a barely visible overshoot.
+    1.0 + 1.7 * u * u * u + 0.7 * u * u
+}
+
+/// The colours of one portal state. `core` is the dark centre, `a` and `b`
+/// flow around the rim, `light` tints the hairline; `size` scales the lens.
+#[derive(Clone, Copy)]
+struct Look {
+    core: Rgb,
+    a: Rgb,
+    b: Rgb,
+    light: Rgb,
+    size: f32,
+}
+
+/// Graded like the main window: ink centre, indigo and sky on the rim, and
+/// a warm highlight on the edge.
+fn look(mode_index: u8) -> Look {
+    let (core, a, b, light, size) = match mode_index {
+        2 => (0x07100D, 0x6DD3A6, 0x8FC7F5, 0xF2FFF8, 1.05), // sent
+        3 => (0x120809, 0xEE7A8C, 0xF3C3A4, 0xFFF1EA, 1.0),  // failed
+        _ => (0x07080D, 0x7B86F7, 0x8FC7F5, 0xFFF6EE, 1.0),  // open
+    };
+    Look { core: hex(core), a: hex(a), b: hex(b), light: hex(light), size }
+}
+
+fn blend(from: Look, to: Look, t: f32) -> Look {
+    Look {
+        core: lerp(from.core, to.core, t),
+        a: lerp(from.a, to.a, t),
+        b: lerp(from.b, to.b, t),
+        light: lerp(from.light, to.light, t),
+        size: from.size + (to.size - from.size) * t,
+    }
+}
+
+/// Renders the fully open portal into premultiplied BGRA.
 pub fn render(
     width: i32,
     height: i32,
@@ -478,82 +543,120 @@ pub fn render(
     phase: f32,
     center_x: f32,
 ) -> Vec<u8> {
+    render_frame(width, height, scale, mode_index, phase, center_x, 1.0)
+}
+
+/// Renders the portal into premultiplied BGRA. `grow` is its size relative
+/// to fully open (see [`open_spring`]). Pure function, also used in tests.
+pub fn render_frame(
+    width: i32,
+    height: i32,
+    scale: f32,
+    mode_index: u8,
+    phase: f32,
+    center_x: f32,
+    grow: f32,
+) -> Vec<u8> {
+    render_blend(width, height, scale, mode_index, mode_index, 1.0, phase, center_x, grow)
+}
+
+/// Renders the portal part-way (`mix`, 0 to 1) between the looks of two
+/// modes, so a result fades in instead of switching.
+///
+/// The portal is a dark lens hanging from the top edge: a thin band of
+/// colour drifts around the inside of its rim, a hairline of warm light
+/// holds the edge, and a faint glow spills outside it.
+pub fn render_blend(
+    width: i32,
+    height: i32,
+    scale: f32,
+    from_index: u8,
+    mode_index: u8,
+    mix: f32,
+    phase: f32,
+    center_x: f32,
+    grow: f32,
+) -> Vec<u8> {
+    use std::f32::consts::TAU;
     let mut out = vec![0u8; (width * height * 4) as usize];
     for px in out.chunks_exact_mut(4) {
         px[3] = BAND_ALPHA;
     }
-    if mode_index == 0 {
-        // Armed: invisible band only.
+    if mode_index == 0 || grow <= 0.02 {
+        // Armed (or not open yet): invisible band only.
         return out;
     }
-    let (core, edge, accent, size, opacity) = match mode_index {
-        1 => (hex(0x12052E), hex(0x7C4DFF), hex(0x4DE8FF), 1.0, 1.0),   // open
-        2 => (hex(0x0B2A3A), hex(0x5CF2FF), hex(0xFFFFFF), 1.12, 1.0),  // sent
-        _ => (hex(0x2A0610), hex(0xFF4D6D), hex(0xFFB3C1), 1.0, 1.0),   // failed
+    let mix = mix.clamp(0.0, 1.0);
+    let Look { core, a, b, light, size } = if from_index == 0 || from_index == mode_index {
+        look(mode_index)
+    } else {
+        // Smoothstep, so the change has no hard start or stop.
+        blend(look(from_index), look(mode_index), mix * mix * (3.0 - 2.0 * mix))
     };
-    let pulse = (phase * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-    let r = PORTAL_RADIUS * scale * size * (1.0 + 0.025 * pulse);
-    let glow = 26.0 * scale;
-    // Keep the whole portal on screen.
-    let cx = center_x.clamp(r + glow, (width as f32 - r - glow).max(r + glow));
-    let spin = phase * std::f32::consts::TAU;
+    let pulse = (phase * TAU).sin() * 0.5 + 0.5;
+    let full = PORTAL_RADIUS * scale * size * (1.0 + 0.01 * pulse);
+    let r = full * grow;
+    let glow = 30.0 * scale;
+    // Keep the whole (fully open) portal on screen.
+    let cx = center_x.clamp(full + glow, (width as f32 - full - glow).max(full + glow));
+    let spin = phase * TAU;
+    let opacity = grow.clamp(0.0, 1.0);
     let reach = r + glow + 1.0;
     let x0 = ((cx - reach).floor() as i32).max(0);
     let x1 = ((cx + reach).ceil() as i32).min(width);
     let y1 = (reach.ceil() as i32).min(height);
+    let hairline = 1.25 * scale;
 
     for y in 0..y1 {
         for x in x0..x1 {
             let fx = x as f32 + 0.5 - cx;
             let fy = y as f32 + 0.5;
             let d = (fx * fx + fy * fy).sqrt();
-            let mut color = Rgb(0.0, 0.0, 0.0);
+            if d >= reach {
+                continue;
+            }
+            let angle = fy.atan2(fx);
+            // The rim colour drifts between the two hues as it goes round.
+            let flow = 0.5 + 0.5 * (angle * 2.0 - spin).sin();
+            let hue = lerp(a, b, flow);
+            let mut color = hue;
             let mut alpha = 0.0f32;
 
-            // Outer glow.
-            if d >= r && d < r + glow {
+            // Faint glow outside the rim, falling off quickly.
+            if d >= r {
                 let t = 1.0 - (d - r) / glow;
-                alpha = t * t * (0.55 + 0.25 * pulse);
-                color = edge;
+                alpha = t * t * t * t * (0.24 + 0.06 * pulse);
             }
             // Body with anti-aliased edge.
             let cover = (r - d + 0.5).clamp(0.0, 1.0);
             if cover > 0.0 {
                 let t = (d / r).clamp(0.0, 1.0);
-                let s = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
-                let mut body = lerp(core, edge, s * s * (3.0 - 2.0 * s));
-                // Swirl arcs.
-                let angle = fy.atan2(fx);
-                for i in 0..4 {
-                    let rr = r * (0.32 + 0.15 * i as f32);
-                    let th = (2.0 + i as f32) * scale * 0.7;
-                    if (d - rr).abs() < th {
-                        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-                        let a = (angle - dir * spin * (1.0 + 0.3 * i as f32))
-                            .rem_euclid(std::f32::consts::TAU);
-                        if a < 1.9 {
-                            let k = (1.0 - (d - rr).abs() / th) * (a / 1.9) * 0.85;
-                            body = lerp(body, accent, k);
-                        }
-                    }
-                }
-                // Rim.
-                if (d - r).abs() < 1.6 * scale {
-                    body = lerp(body, accent, 0.9);
-                }
+                // Colour rests in a thin band inside the rim and thins out
+                // in slow waves; most of the lens stays dark.
+                let wave = 0.6 + 0.4 * (angle * 2.0 + spin * 2.0).sin();
+                let t2 = t * t;
+                let hug = t2 * t2 * t * (0.3 + 0.3 * wave);
+                let mut body = lerp(core, hue, hug);
+                // A barely-there inner ring gives the lens depth.
+                let ring = (t - 0.62) / 0.07;
+                let depth = (-ring * ring).exp() * 0.06 * (0.5 + 0.5 * (angle * 2.0 + spin).cos());
+                body = lerp(body, b, depth);
+                // Hairline of warm light on the edge.
+                let edge = (1.0 - (d - (r - hairline * 0.6)).abs() / hairline).clamp(0.0, 1.0);
+                body = lerp(body, lerp(hue, light, 0.55), edge * 0.8);
                 color = lerp(color, body, cover);
-                alpha = alpha.max(0.0) * (1.0 - cover) + cover;
+                alpha = alpha * (1.0 - cover) + cover;
             }
 
-            let a = (alpha * opacity).clamp(0.0, 1.0);
-            if a * 255.0 < BAND_ALPHA as f32 {
+            let al = (alpha * opacity).clamp(0.0, 1.0);
+            if al * 255.0 < BAND_ALPHA as f32 {
                 continue;
             }
             let i = ((y * width + x) * 4) as usize;
-            out[i] = (color.2 * a * 255.0) as u8;
-            out[i + 1] = (color.1 * a * 255.0) as u8;
-            out[i + 2] = (color.0 * a * 255.0) as u8;
-            out[i + 3] = (a * 255.0) as u8;
+            out[i] = (color.2 * al * 255.0) as u8;
+            out[i + 1] = (color.1 * al * 255.0) as u8;
+            out[i + 2] = (color.0 * al * 255.0) as u8;
+            out[i + 3] = (al * 255.0) as u8;
         }
     }
     out
@@ -563,12 +666,14 @@ unsafe fn paint(g: &mut Gate) {
     if g.mode == Mode::Hidden {
         return;
     }
-    let mode_index = match g.mode {
-        Mode::Armed => 0,
+    let index = |mode: Mode| match mode {
+        Mode::Hidden | Mode::Armed => 0,
         Mode::Open => 1,
         Mode::Sent => 2,
-        _ => 3,
+        Mode::Failed => 3,
     };
+    let mode_index = index(g.mode);
+    let mix = g.changed.elapsed().as_secs_f32() * 1000.0 / TINT_MS;
     let pointer = CURSOR_X.load(Ordering::Relaxed);
     let center = if pointer == i32::MIN {
         g.width as f32 / 2.0
@@ -577,7 +682,22 @@ unsafe fn paint(g: &mut Gate) {
     };
     let r = PORTAL_RADIUS * g.scale;
     let center = center.clamp(r, (g.width as f32 - r).max(r));
-    let pixels = render(g.width, g.height, g.scale, mode_index, g.phase, center);
+    let grow = if g.mode == Mode::Open {
+        open_spring(g.opened.elapsed().as_secs_f32() * 1000.0)
+    } else {
+        1.0
+    };
+    let pixels = render_blend(
+        g.width,
+        g.height,
+        g.scale,
+        index(g.previous),
+        mode_index,
+        mix,
+        g.phase,
+        center,
+        grow,
+    );
 
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(Some(screen));
@@ -608,7 +728,8 @@ unsafe fn paint(g: &mut Gate) {
     let label = match g.mode {
         Mode::Sent => "Sent through the portal".to_string(),
         Mode::Failed => "Could not send".to_string(),
-        Mode::Open => LABEL.lock().map(|l| l.clone()).unwrap_or_default(),
+        // The label waits until the mouth is wide enough to hold it.
+        Mode::Open if grow > 0.92 => LABEL.lock().map(|l| l.clone()).unwrap_or_default(),
         _ => String::new(),
     };
     if !label.is_empty() {
@@ -630,7 +751,8 @@ unsafe fn paint(g: &mut Gate) {
         );
         let old_font = SelectObject(mem, HGDIOBJ(font.0));
         SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, COLORREF(0x00FFFFFF));
+        // Soft white (BGR), a little under full brightness.
+        SetTextColor(mem, COLORREF(0x00F2EBE9));
         let mut text: Vec<u16> = label.encode_utf16().collect();
         let band = (60.0 * g.scale) as i32;
         let half = 105.0 * g.scale;

@@ -45,50 +45,129 @@ async function refresh() {
   renderPeers();
 }
 
+function selectTarget(id) {
+  state.target = id;
+  renderPeers();
+}
+
 function renderPeers() {
+  if (!state.peers.some((p) => p.id === state.target)) state.target = state.peers[0]?.id ?? null;
+  const many = state.peers.length > 1;
+
   const list = $("devices");
   list.replaceChildren();
   for (const peer of state.peers) {
+    const selected = peer.id === state.target;
     const always = el("input", { type: "checkbox" });
     always.checked = !!peer.autoAccept;
     always.addEventListener("change", async () => {
       await invoke("set_auto_accept", { peer: peer.id, value: always.checked });
       peer.autoAccept = always.checked;
     });
+    // The card picks where things are sent; the fingerprint stays on hover.
+    const pick = el("button", {
+      class: "pick", type: "button", title: `Fingerprint ${peer.fingerprint}`,
+      "aria-pressed": String(selected), onclick: () => selectTarget(peer.id),
+    },
+      el("span", { class: "avatar", "aria-hidden": "true" }),
+      el("div", { class: "info" },
+        el("div", { class: "name" }, peer.name),
+        selected
+          ? el("div", { class: "sub small" }, "Sending here")
+          : el("div", { class: "sub muted small" }, "Click to send here")));
     list.append(
-      el("li", {},
-        el("div", {},
-          el("div", { class: "name" }, peer.name),
-          el("div", { class: "mono muted small" }, peer.fingerprint),
-          el("label", { class: "small muted always" }, always, "Always allow files")),
-        el("button", { class: "small", title: "Remove this device", onclick: () => forget(peer) }, "Forget")));
+      el("li", { class: selected ? "selected" : "" },
+        pick,
+        forgetButton(peer),
+        el("label", { class: "small muted always" }, "Always allow files", always)));
   }
   $("no-devices").classList.toggle("hidden", state.peers.length > 0);
 
+  // One device needs no picker: just say where things go.
   const select = $("target");
   select.replaceChildren(...state.peers.map((p) => el("option", { value: p.id }, p.name)));
-  if (!state.peers.some((p) => p.id === state.target)) state.target = state.peers[0]?.id ?? null;
   if (state.target) select.value = state.target;
+  select.classList.toggle("hidden", !many);
+  $("target-name").textContent = many ? "" : state.target ? peerName(state.target) : "no device yet";
+  $("target-name").classList.toggle("hidden", many);
   invoke("set_target", { peer: state.target });
 
   const ready = state.peers.length > 0;
-  $("send-text").disabled = !ready;
-  $("send-clipboard").disabled = !ready;
-  $("target").disabled = !ready;
   $("dropzone").classList.toggle("disabled", !ready);
-  if (!ready) setStatus("Pair a phone to start sending.");
-  else if ($("send-status").dataset.kind === "hint") setStatus("");
+  $("drop-headline").textContent = ready ? "Drop files or folders into the portal" : "Pair a phone to open the portal";
+  $("drop-hint").textContent = ready
+    ? "Anywhere on this window works. Or drag anything to the top of your screen — a portal opens there too."
+    : "Scan one code with the Portal app on your phone, then send files, text, and links both ways.";
+  $("pair-cta").classList.toggle("hidden", ready);
+  updateSendButtons();
 }
+
+function updateSendButtons() {
+  const ready = state.peers.length > 0;
+  $("send-text").disabled = !ready || state.sendingText || !$("text").value.trim();
+  $("send-clipboard").disabled = !ready || state.sendingClipboard;
+}
+
+/** "Forget" asks once more in place: a second click within 3 s removes. */
+function forgetButton(peer) {
+  let armed = null;
+  const button = el("button", { class: "small quiet", type: "button", title: "Remove this device" }, "Forget");
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = null;
+    button.textContent = "Forget";
+    button.title = "Remove this device";
+    button.classList.remove("confirm");
+  };
+  button.addEventListener("click", async () => {
+    if (armed == null) {
+      button.textContent = "Forget?";
+      button.title = `Click again to remove ${peer.name}. It will need to pair again.`;
+      button.classList.add("confirm");
+      armed = setTimeout(disarm, 3000);
+      return;
+    }
+    disarm();
+    try {
+      await invoke("forget_peer", { peer: peer.id });
+      setStatus(`${peer.name} was removed.`, "info");
+    } catch (e) {
+      setStatus(`Could not remove ${peer.name}: ${e}`, "error");
+    }
+    await refresh();
+  });
+  button.addEventListener("blur", disarm);
+  return button;
+}
+
+let statusTimer = null;
 
 function setStatus(text, kind = "hint") {
-  $("send-status").textContent = text;
-  $("send-status").dataset.kind = kind;
+  const status = $("send-status");
+  status.textContent = text;
+  status.dataset.kind = kind;
+  status.classList.remove("changed");
+  void status.offsetWidth;
+  if (text) status.classList.add("changed");
+  // Good news fades by itself; errors stay until the next action.
+  clearTimeout(statusTimer);
+  if (text && kind === "info") statusTimer = setTimeout(() => setStatus(""), 6000);
 }
 
-async function forget(peer) {
-  if (!confirm(`Forget ${peer.name}? It will need to pair again.`)) return;
-  await invoke("forget_peer", { peer: peer.id });
-  await refresh();
+/** Copies `text` and confirms on the button that was pressed. */
+async function copyWith(button, text) {
+  const label = button.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+    button.classList.add("done");
+  } catch {
+    button.textContent = "Could not copy";
+  }
+  setTimeout(() => {
+    button.textContent = label;
+    button.classList.remove("done");
+  }, 1400);
 }
 
 function peerName(id) {
@@ -113,9 +192,12 @@ async function startPairing() {
     showPairView("pair-qr-view");
     dialog.showModal();
     clearInterval(state.countdown);
+    const total = Math.max(1, offer.expires - Math.floor(Date.now() / 1000));
     const tick = () => {
       const left = Math.max(0, offer.expires - Math.floor(Date.now() / 1000));
       $("countdown").textContent = left;
+      // The bar is one second ahead: it glides to where the number will be.
+      $("countdown-bar").style.transform = `scaleX(${Math.max(0, left - 1) / total})`;
       if (left === 0) {
         clearInterval(state.countdown);
         if (state.pairingId == null && dialog.open) startPairing();
@@ -124,7 +206,7 @@ async function startPairing() {
     tick();
     state.countdown = setInterval(tick, 1000);
   } catch (e) {
-    alert(`Could not create a pairing code: ${e}`);
+    setStatus(`Could not create a pairing code: ${e}`, "error");
   }
 }
 
@@ -136,6 +218,7 @@ function endPairing() {
 }
 
 $("pair-button").addEventListener("click", startPairing);
+$("pair-cta").addEventListener("click", startPairing);
 $("pair-cancel").addEventListener("click", endPairing);
 $("pair-done").addEventListener("click", endPairing);
 dialog.addEventListener("cancel", (e) => {
@@ -156,7 +239,12 @@ $("sas-no").addEventListener("click", () => {
 function onPairingCode(ev) {
   state.pairingId = ev.pairingId;
   clearInterval(state.countdown);
-  $("sas").textContent = `${ev.sas.slice(0, 3)} ${ev.sas.slice(3)}`;
+  $("sas").setAttribute("aria-label", `${ev.sas.slice(0, 3)} ${ev.sas.slice(3)}`);
+  $("sas").replaceChildren(...[...ev.sas].map((digit, i) => {
+    const tile = el("span", { "aria-hidden": "true" }, digit);
+    tile.style.setProperty("--i", i);
+    return tile;
+  }));
   $("sas-yes").disabled = $("sas-no").disabled = false;
   $("sas-wait")?.remove();
   showPairView("pair-code-view");
@@ -167,6 +255,7 @@ function onPairingCode(ev) {
 function onPairingResult(ok, text) {
   state.pairingId = null;
   $("sas-wait")?.remove();
+  $("pair-result-mark").classList.toggle("fail", !ok);
   $("pair-result-title").textContent = ok ? "Paired" : "Pairing failed";
   $("pair-result-text").textContent = text;
   showPairView("pair-result-view");
@@ -177,7 +266,7 @@ function onPairingResult(ok, text) {
 
 const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** A chip with `label` flies from `from` (element or point) into the portal. */
+/** A chip with `label` arcs from `from` (element or point) into the portal. */
 function suckIn(label, from) {
   const portal = $("portal");
   if (prefersReducedMotion || !portal) return;
@@ -187,18 +276,18 @@ function suckIn(label, from) {
   document.body.append(chip);
   const sx = (start.left ?? start.x) + (start.width ?? 0) / 2;
   const sy = (start.top ?? start.y) + (start.height ?? 0) / 2;
-  chip.style.left = `${sx}px`;
-  chip.style.top = `${sy}px`;
-  chip.style.transform = "translate(-50%, -50%)";
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const dx = p.left + p.width / 2 - sx;
-    const dy = p.top + p.height / 2 - sy;
-    chip.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.1) rotate(540deg)`;
-    chip.style.opacity = "0";
-    chip.style.filter = "blur(3px)";
-  }));
-  setTimeout(() => chip.remove(), 700);
-  pulse();
+  const ex = p.left + p.width / 2;
+  const ey = p.top + p.height / 2;
+  // One straight, decelerating glide that thins out as it reaches the lens.
+  const at = (x, y, extra = "") => `translate(${x}px, ${y}px) translate(-50%, -50%) ${extra}`;
+  const flight = chip.animate([
+    { transform: at(sx, sy, "scale(0.96)"), opacity: 0 },
+    { transform: at(sx + (ex - sx) * 0.08, sy + (ey - sy) * 0.08), opacity: 1, offset: 0.18 },
+    { transform: at(sx + (ex - sx) * 0.8, sy + (ey - sy) * 0.8, "scale(0.7)"), opacity: 0.85, offset: 0.72 },
+    { transform: at(ex, ey, "scale(0.3)"), opacity: 0 },
+  ], { duration: 560, easing: "cubic-bezier(0.45, 0, 0.2, 1)", fill: "forwards" });
+  flight.onfinish = () => { chip.remove(); pulse(); };
+  flight.oncancel = () => chip.remove();
 }
 
 function pulse() {
@@ -216,16 +305,16 @@ function busy(on) {
 // ---------------------------------------------------------------- sending
 
 $("target").addEventListener("change", (e) => {
-  state.target = e.target.value;
-  invoke("set_target", { peer: state.target });
+  selectTarget(e.target.value);
 });
 
 $("compose").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("text").value;
   if (!text.trim() || !state.target) return;
-  $("send-text").disabled = true;
-  setStatus("Sending…", "info");
+  state.sendingText = true;
+  updateSendButtons();
+  setStatus("Sending…");
   suckIn(text.length > 40 ? `${text.slice(0, 40)}…` : text, $("text"));
   busy(true);
   try {
@@ -236,7 +325,8 @@ $("compose").addEventListener("submit", async (e) => {
     setStatus(`Could not send: ${err}`, "error");
   } finally {
     busy(false);
-    $("send-text").disabled = state.peers.length === 0;
+    state.sendingText = false;
+    updateSendButtons();
   }
 });
 
@@ -245,8 +335,9 @@ async function sendClipboard() {
     setStatus("Pair a phone first.", "error");
     return;
   }
-  $("send-clipboard").disabled = true;
-  setStatus("Sending your clipboard…", "info");
+  state.sendingClipboard = true;
+  updateSendButtons();
+  setStatus("Sending your clipboard…");
   busy(true);
   try {
     const sent = await invoke("send_clipboard", { peer: state.target });
@@ -257,7 +348,8 @@ async function sendClipboard() {
     setStatus(`Could not send the clipboard: ${err}`, "error");
   } finally {
     busy(false);
-    $("send-clipboard").disabled = state.peers.length === 0;
+    state.sendingClipboard = false;
+    updateSendButtons();
   }
 }
 
@@ -279,6 +371,7 @@ $("text").addEventListener("paste", (e) => {
   }
 });
 
+$("text").addEventListener("input", updateSendButtons);
 $("text").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("compose").requestSubmit();
 });
@@ -301,10 +394,32 @@ async function sendPaths(paths) {
 // ---------------------------------------------------------------- activity feed
 
 function addFeed(item) {
-  $("feed").prepend(item);
+  const feed = $("feed");
+  const first = feed.firstElementChild;
+  const before = first?.getBoundingClientRect().top;
+  item.classList.add("new");
+  feed.prepend(item);
   $("feed-empty").classList.add("hidden");
-  while ($("feed").children.length > 100) $("feed").lastChild.remove();
+  $("feed-clear").classList.remove("hidden");
+  while (feed.children.length > 100) feed.lastChild.remove();
+  // Older items slide down to make room instead of jumping.
+  if (first && !prefersReducedMotion && !document.documentElement.classList.contains("asleep")) {
+    const shift = before - first.getBoundingClientRect().top;
+    for (const child of [...feed.children].slice(1, 12)) {
+      child.animate([{ transform: `translateY(${shift}px)` }, { transform: "none" }],
+        { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    }
+  }
 }
+
+// Clears finished items; transfers still running stay.
+$("feed-clear").addEventListener("click", () => {
+  const running = new Set([...state.transfers.values()].filter((t) => t.bar.isConnected).map((t) => t.item));
+  for (const item of [...$("feed").children]) if (!running.has(item)) item.remove();
+  const empty = $("feed").children.length === 0;
+  $("feed-empty").classList.toggle("hidden", !empty);
+  $("feed-clear").classList.toggle("hidden", empty);
+});
 
 function meta(left) {
   return el("div", { class: "meta" }, el("span", {}, left), el("span", {}, time()));
@@ -312,28 +427,28 @@ function meta(left) {
 
 function onText(ev) {
   pulse();
-  addFeed(el("li", {},
+  addFeed(el("li", { class: "text" },
     meta(`Text from ${ev.peer.name}`),
     el("div", { class: "body" }, ev.text),
     el("div", { class: "row" },
-      el("button", { class: "small", onclick: () => navigator.clipboard.writeText(ev.text) }, "Copy"))));
+      el("button", { class: "small", onclick: (e) => copyWith(e.currentTarget, ev.text) }, "Copy"))));
 }
 
 function onUrl(ev) {
   pulse();
-  addFeed(el("li", {},
+  addFeed(el("li", { class: "link" },
     meta(`Link from ${ev.peer.name}`),
     el("div", { class: "body mono small" }, ev.url),
     el("div", { class: "row" },
       el("button", { class: "small primary", onclick: () => invoke("open_url", { url: ev.url }) }, "Open in browser"),
-      el("button", { class: "small", onclick: () => navigator.clipboard.writeText(ev.url) }, "Copy"))));
+      el("button", { class: "small", onclick: (e) => copyWith(e.currentTarget, ev.url) }, "Copy"))));
 }
 
 function onTransferStarted(ev) {
   const bar = el("progress", { max: "1", value: "0" });
   const label = el("span", { class: "small muted" },
     ev.incoming ? `0 of ${formatBytes(ev.total)}` : `Waiting for ${ev.peer.name} to accept…`);
-  const item = el("li", {},
+  const item = el("li", { class: ev.incoming ? "in" : "out" },
     meta(`${ev.incoming ? "Receiving" : "Sending"} ${ev.items} item(s) ${ev.incoming ? "from" : "to"} ${ev.peer.name}`),
     bar, label);
   state.transfers.set(ev.transferId, { item, bar, label, total: ev.total });
@@ -346,7 +461,8 @@ function onProgress(ev) {
   if (!t) return;
   t.bar.max = Math.max(ev.total, 1);
   t.bar.value = ev.done;
-  t.label.textContent = `${formatBytes(ev.done)} of ${formatBytes(ev.total)}`;
+  const percent = Math.floor((ev.done / Math.max(ev.total, 1)) * 100);
+  t.label.textContent = `${formatBytes(ev.done)} of ${formatBytes(ev.total)} · ${percent}%`;
 }
 
 function onTransferCompleted(ev) {
@@ -375,10 +491,12 @@ function onTransferFailed(ev) {
   busy(false);
   const t = state.transfers.get(ev.transferId);
   if (!t) {
-    addFeed(el("li", {}, meta("Transfer failed"), el("div", { class: "fail" }, ev.reason)));
+    addFeed(el("li", { class: "failed" }, meta("Transfer failed"), el("div", { class: "fail" }, ev.reason)));
     return;
   }
   t.bar.remove();
+  t.item.classList.remove("in", "out");
+  t.item.classList.add("failed");
   t.label.replaceWith(el("span", { class: "small fail" }, `Failed: ${ev.reason}`));
 }
 
