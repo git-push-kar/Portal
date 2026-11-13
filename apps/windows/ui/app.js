@@ -542,7 +542,7 @@ const THEMES = [
   { id: "mono", name: "Mono glass" },
   { id: "ocean", name: "Deep ocean" },
 ];
-const appearance = { theme: "indigo", gate: "portal" };
+const appearance = { theme: "indigo", gate: "portal", edge: "top" };
 
 function applyAppearance(value) {
   Object.assign(appearance, value);
@@ -564,7 +564,7 @@ async function chooseAppearance(change) {
   const before = { ...appearance };
   applyAppearance(change);
   try {
-    applyAppearance(await invoke("set_appearance", { theme: appearance.theme, gate: appearance.gate }));
+    applyAppearance(await invoke("set_appearance", { theme: appearance.theme, gate: appearance.gate, edge: appearance.edge }));
     $("appearance-status").textContent = "";
   } catch (e) {
     applyAppearance(before);

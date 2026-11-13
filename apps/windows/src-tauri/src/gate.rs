@@ -16,6 +16,10 @@
 //! - Its colours follow the theme chosen in the main window, and it opens
 //!   either as a half circle under the pointer ("portal") or as a half oval
 //!   spanning the whole top edge ("horizon"); see [`set_style`].
+//! - It waits on the top edge, the right edge, or both ([`set_edges`]). Each
+//!   edge has its own gate window. Everything is drawn as if hanging from the
+//!   top edge; the right-edge gate turns that picture a quarter turn so it
+//!   bulges in from the right.
 //!
 //! Everything here runs on one dedicated STA thread with its own message
 //! loop; the rest of the app talks to it by posting messages.
@@ -95,14 +99,81 @@ const TIMER_ANIMATE: usize = 1;
 const TIMER_CLOSE: usize = 2;
 const TIMER_PREVIEW: usize = 3;
 
-static GATE_HWND: AtomicIsize = AtomicIsize::new(0);
+/// One gate window per screen edge, indexed by [`Edge`].
+static GATE_HWNDS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
+/// The edge whose gate the current drag entered; results show there.
+static ACTIVE_EDGE: AtomicU8 = AtomicU8::new(0);
 // Mouse-gesture state shared between the hook thread and the gate thread.
 static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static DOWN_X: AtomicI32 = AtomicI32::new(0);
 static DOWN_Y: AtomicI32 = AtomicI32::new(0);
-/// Latest pointer x (screen coordinates) while dragging; the portal follows it.
+/// Latest pointer position (screen coordinates) while dragging; the portal
+/// follows it along its edge.
 static CURSOR_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static CURSOR_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// A screen edge a gate can wait on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    Top = 0,
+    Right = 1,
+}
+
+impl Edge {
+    const ALL: [Edge; 2] = [Edge::Top, Edge::Right];
+}
+
+/// Where the gate waits, in the order the main window lists them.
+pub const EDGES: [&str; 3] = ["top", "right", "both"];
+
+/// The edges a setting from [`EDGES`] turns on; unknown names mean the top.
+pub fn edges_named(name: &str) -> Vec<Edge> {
+    match name {
+        "right" => vec![Edge::Right],
+        "both" => vec![Edge::Top, Edge::Right],
+        _ => vec![Edge::Top],
+    }
+}
+
+/// Bit per [`Edge`]: which gates arm when a drag starts.
+static EDGE_MASK: AtomicU8 = AtomicU8::new(1);
+
+/// Sets the edges the gate waits on (called when the user changes them).
+/// A gate on an edge that was just turned off closes on its next drag.
+pub fn set_edges(edges: &[Edge]) {
+    let mask = edges.iter().fold(0u8, |m, e| m | 1 << *e as u8);
+    EDGE_MASK.store(if mask == 0 { 1 } else { mask }, Ordering::Relaxed);
+}
+
+fn edge_enabled(edge: Edge) -> bool {
+    EDGE_MASK.load(Ordering::Relaxed) & (1 << edge as u8) != 0
+}
+
+/// How far `(x, y)` is from `edge` of the monitor `screen`, in pixels
+/// (0 on the edge, growing into the screen).
+pub fn depth_from_edge(edge: Edge, screen: RECT, x: i32, y: i32) -> i32 {
+    match edge {
+        Edge::Top => y - screen.top,
+        Edge::Right => screen.right - 1 - x,
+    }
+}
+
+/// Turns a gate drawn hanging from the top edge (`along` wide, `depth` tall,
+/// BGRA) a quarter turn clockwise, so it bulges in from the right edge: the
+/// result is `depth` wide and `along` tall, and its top edge is on the right.
+pub fn turn_to_right(local: &[u8], along: i32, depth: i32) -> Vec<u8> {
+    let (along, depth) = (along as usize, depth as usize);
+    let mut out = vec![0u8; along * depth * 4];
+    for wy in 0..along {
+        for wx in 0..depth {
+            let src = ((depth - 1 - wx) * along + wy) * 4;
+            let dst = (wy * depth + wx) * 4;
+            out[dst..dst + 4].copy_from_slice(&local[src..src + 4]);
+        }
+    }
+    out
+}
 /// Height of the armed strip at the top edge of the screen. The pointer can
 /// only reach it by pushing against the ceiling, so dragging near the top of
 /// a window never opens the portal.
@@ -199,7 +270,7 @@ pub fn preview() {
 
 /// Shows the result of the last drop on the portal, then closes it.
 pub fn report(outcome: Outcome) {
-    let hwnd = GATE_HWND.load(Ordering::SeqCst);
+    let hwnd = GATE_HWNDS[ACTIVE_EDGE.load(Ordering::SeqCst) as usize].load(Ordering::SeqCst);
     if hwnd != 0 {
         let flag = matches!(outcome, Outcome::Sent) as usize;
         unsafe {
@@ -240,8 +311,14 @@ enum Mode {
     Failed,
 }
 
+/// One edge's gate. `width` runs along the edge and `height` into the
+/// screen, as if the gate hung from the top edge; [`paint`] turns it for
+/// other edges.
 struct Gate {
     hwnd: HWND,
+    edge: Edge,
+    /// The monitor the gate is on (its full area, not the work area).
+    screen: RECT,
     mode: Mode,
     phase: f32,
     /// When the portal last opened; drives the spring it opens with.
@@ -252,17 +329,21 @@ struct Gate {
     width: i32,
     height: i32,
     scale: f32,
-    left: i32,
-    top: i32,
     on_drop: OnDrop,
 }
 
 thread_local! {
-    static GATE: RefCell<Option<Gate>> = const { RefCell::new(None) };
+    static GATES: RefCell<[Option<Gate>; 2]> = const { RefCell::new([None, None]) };
 }
 
-fn with_gate<R>(f: impl FnOnce(&mut Gate) -> R) -> Option<R> {
-    GATE.with(|g| g.borrow_mut().as_mut().map(f))
+fn with_gate<R>(edge: Edge, f: impl FnOnce(&mut Gate) -> R) -> Option<R> {
+    GATES.with(|g| g.borrow_mut()[edge as usize].as_mut().map(f))
+}
+
+fn edge_of(hwnd: HWND) -> Option<Edge> {
+    Edge::ALL
+        .into_iter()
+        .find(|e| GATE_HWNDS[*e as usize].load(Ordering::SeqCst) == hwnd.0 as isize)
 }
 
 unsafe fn run(on_drop: OnDrop) -> Result<()> {
@@ -276,41 +357,41 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
         ..Default::default()
     };
     RegisterClassW(&wc);
-    let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        class,
-        w!("Portal gate"),
-        WS_POPUP,
-        0,
-        0,
-        10,
-        10,
-        None,
-        None,
-        Some(instance.into()),
-        None,
-    )?;
-    GATE_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-
-    GATE.with(|g| {
-        *g.borrow_mut() = Some(Gate {
-            hwnd,
-            mode: Mode::Hidden,
-            phase: 0.0,
-            opened: std::time::Instant::now(),
-            previous: Mode::Hidden,
-            changed: std::time::Instant::now(),
-            width: 10,
-            height: 10,
-            scale: 1.0,
-            left: 0,
-            top: 0,
-            on_drop,
-        })
-    });
-
-    let target: IDropTarget = DropTarget.into();
-    RegisterDragDrop(hwnd, &target)?;
+    for edge in Edge::ALL {
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!("Portal gate"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        GATE_HWNDS[edge as usize].store(hwnd.0 as isize, Ordering::SeqCst);
+        GATES.with(|g| {
+            g.borrow_mut()[edge as usize] = Some(Gate {
+                hwnd,
+                edge,
+                screen: RECT::default(),
+                mode: Mode::Hidden,
+                phase: 0.0,
+                opened: std::time::Instant::now(),
+                previous: Mode::Hidden,
+                changed: std::time::Instant::now(),
+                width: 10,
+                height: 10,
+                scale: 1.0,
+                on_drop: on_drop.clone(),
+            })
+        });
+        let target: IDropTarget = DropTarget { edge }.into();
+        RegisterDragDrop(hwnd, &target)?;
+    }
     std::thread::Builder::new()
         .name("portal-gate-hook".into())
         .spawn(|| unsafe { hook_thread() })
@@ -319,14 +400,14 @@ unsafe fn run(on_drop: OnDrop) -> Result<()> {
     // Debug aid: PORTAL_GATE_PREVIEW=1 opens the gate under the pointer for a
     // few seconds at startup (no drag needed).
     if std::env::var_os("PORTAL_GATE_PREVIEW").is_some() {
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        CURSOR_X.store(cursor.x, Ordering::Relaxed);
-        with_gate(|g| {
-            place(g);
-            set_mode(g, Mode::Open);
-        });
-        let _ = SetTimer(Some(hwnd), TIMER_CLOSE, 6000, None);
+        store_cursor();
+        for edge in Edge::ALL.into_iter().filter(|e| edge_enabled(*e)) {
+            with_gate(edge, |g| {
+                place(g);
+                set_mode(g, Mode::Open);
+                let _ = SetTimer(Some(g.hwnd), TIMER_CLOSE, 6000, None);
+            });
+        }
     }
 
     let mut msg = MSG::default();
@@ -364,13 +445,23 @@ unsafe fn hook_thread() {
     }
 }
 
+/// Posts `message` to every edge's gate; each decides whether it applies.
 fn post_to_gate(message: u32) {
-    let hwnd = GATE_HWND.load(Ordering::SeqCst);
-    if hwnd != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+    for slot in &GATE_HWNDS {
+        let hwnd = slot.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+            }
         }
     }
+}
+
+unsafe fn store_cursor() {
+    let mut cursor = POINT::default();
+    let _ = GetCursorPos(&mut cursor);
+    CURSOR_X.store(cursor.x, Ordering::Relaxed);
+    CURSOR_Y.store(cursor.y, Ordering::Relaxed);
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -387,6 +478,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             WM_MOUSEMOVE => {
                 if DRAGGING.load(Ordering::Relaxed) {
                     CURSOR_X.store(info.pt.x, Ordering::Relaxed);
+                    CURSOR_Y.store(info.pt.y, Ordering::Relaxed);
                 }
                 if BUTTON_DOWN.load(Ordering::Relaxed) && !DRAGGING.load(Ordering::Relaxed) {
                     let dx = (info.pt.x - DOWN_X.load(Ordering::Relaxed)).abs();
@@ -394,6 +486,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     if dx > GetSystemMetrics(SM_CXDRAG) * 2 || dy > GetSystemMetrics(SM_CYDRAG) * 2 {
                         DRAGGING.store(true, Ordering::Relaxed);
                         CURSOR_X.store(info.pt.x, Ordering::Relaxed);
+                        CURSOR_Y.store(info.pt.y, Ordering::Relaxed);
                         trace!("drag gesture; window move: {}", moving_a_window());
                         if !moving_a_window() {
                             post_to_gate(WM_GATE_SHOW);
@@ -429,11 +522,14 @@ unsafe fn moving_a_window() -> bool {
 // ---------------------------------------------------------------------------
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let Some(edge) = edge_of(hwnd) else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
     match msg {
         WM_GATE_SHOW => {
-            trace!("show");
-            with_gate(|g| {
-                if g.mode == Mode::Hidden {
+            trace!("show {edge:?}");
+            with_gate(edge, |g| {
+                if g.mode == Mode::Hidden && edge_enabled(edge) {
                     place(g);
                     set_mode(g, Mode::Armed);
                 }
@@ -446,11 +542,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_GATE_PREVIEW => {
-            with_gate(|g| {
-                if g.mode == Mode::Hidden {
-                    let mut cursor = POINT::default();
-                    let _ = GetCursorPos(&mut cursor);
-                    CURSOR_X.store(cursor.x, Ordering::Relaxed);
+            with_gate(edge, |g| {
+                if g.mode == Mode::Hidden && edge_enabled(edge) {
+                    store_cursor();
                     place(g);
                     set_mode(g, Mode::Open);
                     let _ = SetTimer(Some(hwnd), TIMER_PREVIEW, 1600, None);
@@ -460,7 +554,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GATE_OUTCOME => {
             let outcome = if wparam.0 == 1 { Mode::Sent } else { Mode::Failed };
-            with_gate(|g| set_mode(g, outcome));
+            with_gate(edge, |g| set_mode(g, outcome));
             let _ = SetTimer(
                 Some(hwnd),
                 TIMER_CLOSE,
@@ -472,7 +566,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER => {
             match wparam.0 {
                 TIMER_ANIMATE => {
-                    with_gate(|g| {
+                    with_gate(edge, |g| {
                         if g.mode != Mode::Armed {
                             g.phase = (g.phase + PHASE_STEP) % 1.0;
                             paint(g);
@@ -482,7 +576,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_PREVIEW => {
                     let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
                     // A real drag that arrived meanwhile takes over.
-                    let shown = with_gate(|g| {
+                    let shown = with_gate(edge, |g| {
                         let idle = g.mode == Mode::Open && !DRAGGING.load(Ordering::Relaxed);
                         if idle {
                             set_mode(g, Mode::Sent);
@@ -495,7 +589,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 TIMER_CLOSE => {
                     let _ = KillTimer(Some(hwnd), TIMER_CLOSE);
-                    with_gate(|g| {
+                    with_gate(edge, |g| {
                         // Stay open while the result is showing or a drag is
                         // still hovering the portal.
                         if !matches!(g.mode, Mode::Open) || !DRAGGING.load(Ordering::Relaxed) {
@@ -511,9 +605,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// Spans the top edge of the monitor under the cursor (the real screen edge,
-/// not the work area, so a taskbar docked at the top does not hide the
-/// ceiling), sized for its DPI.
+/// Spans the gate's edge of the monitor under the cursor (the real screen
+/// edge, not the work area, so a docked taskbar does not hide it), sized for
+/// its DPI.
 unsafe fn place(g: &mut Gate) {
     let mut cursor = POINT::default();
     let _ = GetCursorPos(&mut cursor);
@@ -527,9 +621,11 @@ unsafe fn place(g: &mut Gate) {
     let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     g.scale = dx as f32 / 96.0;
     let screen = info.rcMonitor;
-    g.width = screen.right - screen.left;
-    g.left = screen.left;
-    g.top = screen.top;
+    g.screen = screen;
+    g.width = match g.edge {
+        Edge::Top => screen.right - screen.left,
+        Edge::Right => screen.bottom - screen.top,
+    };
 }
 
 unsafe fn set_mode(g: &mut Gate, mode: Mode) {
@@ -845,11 +941,15 @@ unsafe fn paint(g: &mut Gate) {
     };
     let mode_index = index(g.mode);
     let mix = g.changed.elapsed().as_secs_f32() * 1000.0 / TINT_MS;
-    let pointer = CURSOR_X.load(Ordering::Relaxed);
+    // The pointer's position along this gate's edge.
+    let (pointer, start) = match g.edge {
+        Edge::Top => (CURSOR_X.load(Ordering::Relaxed), g.screen.left),
+        Edge::Right => (CURSOR_Y.load(Ordering::Relaxed), g.screen.top),
+    };
     let center = if pointer == i32::MIN {
         g.width as f32 / 2.0
     } else {
-        (pointer - g.left) as f32
+        (pointer - start) as f32
     };
     let style = current_style();
     let r = PORTAL_RADIUS * g.scale;
@@ -892,7 +992,7 @@ unsafe fn paint(g: &mut Gate) {
         ..Default::default()
     };
     let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    let Ok(bitmap) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+    let Ok(mut bitmap) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
         return;
@@ -956,13 +1056,39 @@ unsafe fn paint(g: &mut Gate) {
         }
     }
 
-    let dst = POINT {
-        x: g.left,
-        y: g.top,
-    };
-    let size = SIZE {
-        cx: g.width,
-        cy: g.height,
+    // The right-edge gate: turn the finished picture (label included) so it
+    // bulges in from the right, and draw that instead.
+    let (dst, size) = match g.edge {
+        Edge::Top => (
+            POINT { x: g.screen.left, y: g.screen.top },
+            SIZE { cx: g.width, cy: g.height },
+        ),
+        Edge::Right => {
+            let drawn = std::slice::from_raw_parts(bits as *const u8, len);
+            let turned = turn_to_right(drawn, g.width, g.height);
+            let mut info = info;
+            info.bmiHeader.biWidth = g.height;
+            info.bmiHeader.biHeight = -g.width;
+            let mut turned_bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(turned_bitmap) =
+                CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut turned_bits, None, 0)
+            else {
+                SelectObject(mem, old);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return;
+            };
+            std::ptr::copy_nonoverlapping(turned.as_ptr(), turned_bits as *mut u8, turned.len());
+            // The upright bitmap is no longer needed; draw the turned one.
+            SelectObject(mem, HGDIOBJ(turned_bitmap.0));
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            bitmap = turned_bitmap;
+            (
+                POINT { x: g.screen.right - g.height, y: g.screen.top },
+                SIZE { cx: g.height, cy: g.width },
+            )
+        }
     };
     let src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -993,7 +1119,9 @@ unsafe fn paint(g: &mut Gate) {
 // ---------------------------------------------------------------------------
 
 #[implement(IDropTarget)]
-struct DropTarget;
+struct DropTarget {
+    edge: Edge,
+}
 
 unsafe fn global_bytes(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
     let request = FORMATETC {
@@ -1091,15 +1219,17 @@ impl IDropTarget_Impl for DropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        // The window is only the ceiling strip while armed, so any enter
-        // here means the drag hit the top edge of the screen.
+        // The window is only a thin strip along its edge while armed, so any
+        // enter here means the drag hit that edge of the screen.
         CURSOR_X.store(pt.x, Ordering::Relaxed);
+        CURSOR_Y.store(pt.y, Ordering::Relaxed);
         let ok = data.as_ref().is_some_and(|d| unsafe { offers_something(d) });
         unsafe {
             *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
             if ok {
                 DRAGGING.store(true, Ordering::Relaxed);
-                with_gate(|g| set_mode(g, Mode::Open));
+                ACTIVE_EDGE.store(self.edge as u8, Ordering::SeqCst);
+                with_gate(self.edge, |g| set_mode(g, Mode::Open));
             }
         }
         Ok(())
@@ -1107,10 +1237,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         CURSOR_X.store(pt.x, Ordering::Relaxed);
-        // Below the portal: close back to the ceiling strip (the drag then
-        // goes to whatever is under the pointer).
-        let open = with_gate(|g| {
-            if g.mode == Mode::Open && !keeps_open(pt.y - g.top, g.scale) {
+        CURSOR_Y.store(pt.y, Ordering::Relaxed);
+        // Past the portal: close back to the edge strip (the drag then goes
+        // to whatever is under the pointer).
+        let open = with_gate(self.edge, |g| {
+            let depth = depth_from_edge(g.edge, g.screen, pt.x, pt.y);
+            if g.mode == Mode::Open && !keeps_open(depth, g.scale) {
                 unsafe { set_mode(g, Mode::Armed) };
             }
             g.mode == Mode::Open
@@ -1123,9 +1255,9 @@ impl IDropTarget_Impl for DropTarget_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
-        // Back to the ceiling strip: the drag must hit the top edge again.
+        // Back to the edge strip: the drag must hit the edge again.
         unsafe {
-            with_gate(|g| {
+            with_gate(self.edge, |g| {
                 if g.mode == Mode::Open {
                     set_mode(g, Mode::Armed)
                 }
@@ -1149,7 +1281,8 @@ impl IDropTarget_Impl for DropTarget_Impl {
         match dropped {
             Some(item) => {
                 DRAGGING.store(false, Ordering::Relaxed);
-                let callback = with_gate(|g| g.on_drop.clone());
+                ACTIVE_EDGE.store(self.edge as u8, Ordering::SeqCst);
+                let callback = with_gate(self.edge, |g| g.on_drop.clone());
                 if let Some(cb) = callback {
                     cb(item);
                 }

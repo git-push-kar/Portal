@@ -43,7 +43,8 @@ fn gate_target(node: &Node, chosen: &std::sync::Mutex<Option<String>>) -> Option
         .cloned()
 }
 
-/// The chosen colour theme and drag gate shape, kept in appearance.json.
+/// The chosen colour theme, drag gate shape, and the screen edges the gate
+/// waits on, kept in appearance.json.
 /// Missing or unknown values fall back to the first of each list.
 fn load_appearance(data: &Path) -> Value {
     let saved: Value = std::fs::read_to_string(data.join("appearance.json"))
@@ -54,12 +55,17 @@ fn load_appearance(data: &Path) -> Value {
         let name = saved.get(key).and_then(Value::as_str).filter(|n| names.contains(n));
         name.unwrap_or(names[0]).to_string()
     };
-    json!({ "theme": pick("theme", &gate::THEMES), "gate": pick("gate", &gate::SHAPES) })
+    json!({
+        "theme": pick("theme", &gate::THEMES),
+        "gate": pick("gate", &gate::SHAPES),
+        "edge": pick("edge", &gate::EDGES),
+    })
 }
 
 fn apply_appearance(value: &Value) {
     let name = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     gate::set_style(gate::Style::named(&name("theme"), &name("gate")));
+    gate::set_edges(&gate::edges_named(&name("edge")));
 }
 
 #[tauri::command]
@@ -70,11 +76,20 @@ fn get_appearance(portal: State<'_, Portal>) -> Value {
 /// Saves the appearance, applies it to the drag gate, and tells every
 /// window (the pop-ups follow the theme too).
 #[tauri::command]
-fn set_appearance(app: AppHandle, portal: State<'_, Portal>, theme: String, gate: String) -> Result<Value, String> {
-    if !gate::THEMES.contains(&theme.as_str()) || !gate::SHAPES.contains(&gate.as_str()) {
-        return Err(format!("Unknown appearance: {theme}, {gate}"));
+fn set_appearance(
+    app: AppHandle,
+    portal: State<'_, Portal>,
+    theme: String,
+    gate: String,
+    edge: String,
+) -> Result<Value, String> {
+    if !gate::THEMES.contains(&theme.as_str())
+        || !gate::SHAPES.contains(&gate.as_str())
+        || !gate::EDGES.contains(&edge.as_str())
+    {
+        return Err(format!("Unknown appearance: {theme}, {gate}, {edge}"));
     }
-    let value = json!({ "theme": theme, "gate": gate });
+    let value = json!({ "theme": theme, "gate": gate, "edge": edge });
     std::fs::write(portal.data.join("appearance.json"), value.to_string()).map_err(|e| e.to_string())?;
     apply_appearance(&value);
     let _ = app.emit("appearance", &value);

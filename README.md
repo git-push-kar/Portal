@@ -23,7 +23,7 @@ receive, background behaviour, and troubleshooting.
 | Key storage | Windows DPAPI; Android Keystore (AES-GCM wrap); never plaintext |
 | Sessions | Noise IK between paired devices; replay-protected envelopes |
 | Transfers | Text, links, files, folders, images; BLAKE3-verified; safe names; no overwrite |
-| Drag to send (Windows) | Drag anything until the pointer hits the top edge of the screen: a half-circle portal opens under the pointer; drop to send. Dragging below the portal closes it. Text selection and window moves never open it |
+| Drag to send (Windows) | Drag anything until the pointer hits the top edge of the screen: a half-circle portal opens under the pointer; drop to send. Dragging below the portal closes it. Text selection and window moves never open it. Appearance can move the gate to the right edge, or use both |
 | Drag to send (Android) | With the overlay permission, drag a link, text, or file to the top of the screen and drop it into the portal |
 | Receiving | Text/links arrive as notifications with Copy / Open; files ask first (Allow / Deny / Always allow; unsafe types always ask), show progress if slow, then a “Received” notification |
 | Windows app | Portal-themed window, pairing, drop-to-send, compose box, Send clipboard (files, images, text), activity feed, pop-up notifications |

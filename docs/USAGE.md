@@ -145,6 +145,10 @@ Good to know:
   **below the portal**, it closes and the drag goes back to whatever is
   underneath. To reopen it, touch the top edge again.
 - Moving or resizing a window never triggers it.
+- To use the **right edge** of the screen instead, or both edges, change
+  **Screen edge** under [Appearance](#appearance). On the right edge the
+  portal opens beside the pointer and follows it up and down; dragging
+  left past it closes it.
 - Items go to the device selected in the main window's **Devices** list, or
   to your first paired device.
 
@@ -275,7 +279,9 @@ other; forget it on both if you are getting rid of a device.
   - **Portal**: a half circle that opens under your pointer or finger.
   - **Horizon**: a half oval across the whole top edge of the screen.
     You can drop anywhere along it.
-- **Preview at the top of the screen** opens the gate for a moment, then
+- **Screen edge** (Windows only): where the gate waits: **Top** (default),
+  **Right**, or **Both**. With both, whichever edge you drag to opens.
+- **Preview on the screen** opens the gate for a moment, then
   shows its "sent" colours. On Android this needs the portal gate to be on.
 
 Changes apply immediately and are remembered. Each device keeps its own

@@ -159,3 +159,48 @@ fn every_theme_has_its_own_colours() {
     assert_eq!(Style::named("ember", "horizon"), Style { theme: 2, shape: Shape::Horizon });
     assert_eq!(Style::named("nope", "nope"), Style::default());
 }
+
+#[test]
+fn edge_settings_pick_the_gates() {
+    use portal_desktop_lib::gate::{edges_named, Edge, EDGES};
+    assert_eq!(EDGES, ["top", "right", "both"]);
+    assert_eq!(edges_named("top"), [Edge::Top]);
+    assert_eq!(edges_named("right"), [Edge::Right]);
+    assert_eq!(edges_named("both"), [Edge::Top, Edge::Right]);
+    assert_eq!(edges_named("nope"), [Edge::Top]);
+}
+
+#[test]
+fn right_gate_measures_from_the_right_edge() {
+    use portal_desktop_lib::gate::{depth_from_edge, keeps_open, Edge, PORTAL_RADIUS};
+    use windows::Win32::Foundation::RECT;
+    // A second monitor to the right of a 1920-wide one.
+    let screen = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+    assert_eq!(depth_from_edge(Edge::Right, screen, 3839, 500), 0);
+    assert_eq!(depth_from_edge(Edge::Top, screen, 3000, 0), 0);
+    let r = PORTAL_RADIUS as i32;
+    assert!(keeps_open(depth_from_edge(Edge::Right, screen, 3839 - r, 500), 1.0));
+    assert!(!keeps_open(depth_from_edge(Edge::Right, screen, 3838 - r, 500), 1.0));
+}
+
+#[test]
+fn right_gate_is_the_top_gate_turned_to_bulge_from_the_right() {
+    use portal_desktop_lib::gate::turn_to_right;
+    let (along, depth) = (1080, 170);
+    let local = render(along, depth, 1.0, 1, 0.25, 400.0);
+    let turned = turn_to_right(&local, along, depth);
+    // The window is `depth` wide and `along` tall.
+    assert_eq!(turned.len(), local.len());
+    let at = |x: i32, y: i32| turned[((y * depth + x) * 4 + 3) as usize];
+    // The mouth sits against the right edge, level with the pointer.
+    assert_eq!(at(depth - 6, 400), 255, "mouth on the right edge");
+    assert_eq!(at(depth - 6, 900), BAND_ALPHA, "nothing far from the pointer");
+    assert_eq!(at(2, 400), BAND_ALPHA, "the inner side is only the band");
+    // Every pixel comes across unchanged.
+    for (x, y) in [(0, 0), (5, 17), (depth - 1, along - 1), (100, 333)] {
+        let (lx, ly) = (y, depth - 1 - x);
+        let i = ((y * depth + x) * 4) as usize;
+        let j = ((ly * along + lx) * 4) as usize;
+        assert_eq!(turned[i..i + 4], local[j..j + 4]);
+    }
+}
