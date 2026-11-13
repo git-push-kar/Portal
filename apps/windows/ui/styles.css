@@ -204,6 +204,13 @@ main {
 .send-header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .target { color: var(--muted); display: flex; gap: 8px; align-items: center; font-size: 15px; }
 .target-name { color: var(--text); font-weight: 600; }
+.header-action { margin-left: auto; display: flex; align-items: center; gap: 8px; padding: 6px 12px; }
+/* The current theme's two portal colours. */
+.theme-dot {
+  width: 12px; height: 12px; border-radius: 50%; flex: none;
+  background: conic-gradient(var(--a), var(--b), var(--third), var(--a));
+  box-shadow: 0 0 0 1px rgba(214, 224, 255, 0.18);
+}
 .section-head { display: flex; align-items: center; justify-content: space-between; min-height: 26px; }
 
 select, textarea, button { font: inherit; color: inherit; }
@@ -638,15 +645,24 @@ summary:focus { outline: none; }
 
 /* ---------------------------------------------------------------- appearance */
 
-#appearance-dialog { width: min(460px, 94vw); }
+#appearance-dialog { width: min(460px, 94vw); max-height: calc(100vh - 24px); }
+#appearance-dialog .dialog-body { padding: 22px 24px 0; gap: 10px; }
+/* Keep Preview and Done in view when the window is short. */
+#appearance-dialog .actions {
+  position: sticky; bottom: 0;
+  margin: 2px -24px 0; padding: 12px 24px 16px;
+  background: var(--raised);
+  border-top: 1px solid var(--line);
+}
+#appearance-dialog .status:empty { display: none; }
 .dialog-body h3 { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--faint); letter-spacing: 0.02em; }
 .visually-hidden { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 
 .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .theme-option {
   position: relative;
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 14px 6px 10px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 10px 6px 8px;
   border-radius: 14px;
   background: var(--bg);
   border: 1px solid var(--line);
@@ -660,12 +676,12 @@ summary:focus { outline: none; }
   background: linear-gradient(rgba(var(--a-rgb), 0.1), rgba(var(--a-rgb), 0.02)), var(--bg);
 }
 .theme-option:has(input:focus-visible) { outline: 2px solid var(--b); outline-offset: 2px; }
-.theme-option .portal.mini { --size: 40px; }
+.theme-option .portal.mini { --size: 34px; }
 
 .shapes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .shape-option {
-  display: flex; flex-direction: column; gap: 10px;
-  padding: 10px 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 10px 10px;
   border-radius: 14px;
   background: var(--bg);
   border: 1px solid var(--line);
@@ -682,7 +698,7 @@ summary:focus { outline: none; }
 /* A tiny screen with the gate hanging from its top edge. */
 .shape-option .screen {
   position: relative;
-  height: 64px;
+  height: 46px;
   border-radius: 8px;
   overflow: hidden;
   background: linear-gradient(#1a1d26, #12141b);
@@ -702,8 +718,8 @@ summary:focus { outline: none; }
   border: 1px solid color-mix(in srgb, var(--glint) 45%, transparent);
   border-top: none;
 }
-.shape-option .shape.half-circle { left: 30%; width: 46px; height: 23px; border-radius: 0 0 23px 23px; }
-.shape-option .shape.half-oval { left: -1px; right: -1px; height: 28px; border-radius: 0 0 50% 50% / 0 0 100% 100%; }
+.shape-option .shape.half-circle { left: 30%; width: 40px; height: 20px; border-radius: 0 0 20px 20px; }
+.shape-option .shape.half-oval { left: -1px; right: -1px; height: 22px; border-radius: 0 0 50% 50% / 0 0 100% 100%; }
 .shape-option:hover .shape.half-circle { transform: translateX(14px); }
 .shape-option .shape.half-circle { transition: transform 600ms var(--ease); }
 

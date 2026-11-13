@@ -264,7 +264,7 @@ other; forget it on both if you are getting rid of a device.
 
 ### Appearance
 
-**Windows:** click **Appearance** at the bottom of the sidebar.
+**Windows:** click **Appearance** at the top right of the Portal window.
 **Android:** tap **Appearance** near the bottom of the home screen.
 
 - **Colour**: one of six themes for the portal, buttons, and pop-ups:

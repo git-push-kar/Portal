@@ -49,9 +49,41 @@ pub fn should_start(args: &[String]) -> bool {
     true
 }
 
+/// Keeps the main window inside the screen's work area. On a small or
+/// highly scaled screen the default size would push the bottom of the
+/// window, and the controls there, under the taskbar or off the screen.
+pub fn fit_to_screen(window: &tauri::WebviewWindow) {
+    let (Ok(Some(monitor)), Ok(outer), Ok(inner), Ok(pos)) = (
+        window.current_monitor(),
+        window.outer_size(),
+        window.inner_size(),
+        window.outer_position(),
+    ) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let (ax, ay) = (area.position.x, area.position.y);
+    let (aw, ah) = (area.size.width as i32, area.size.height as i32);
+    let (ow, oh) = (outer.width as i32, outer.height as i32);
+    let (w, h) = (ow.min(aw), oh.min(ah));
+    if (w, h) != (ow, oh) {
+        // set_size is the inner size: take the frame off.
+        let frame_w = ow - inner.width as i32;
+        let frame_h = oh - inner.height as i32;
+        let size = tauri::PhysicalSize::new((w - frame_w).max(1) as u32, (h - frame_h).max(1) as u32);
+        let _ = window.set_size(size);
+    }
+    let x = pos.x.clamp(ax, (ax + aw - w).max(ax));
+    let y = pos.y.clamp(ay, (ay + ah - h).max(ay));
+    if (x, y) != (pos.x, pos.y) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
+        fit_to_screen(&window);
         let _ = window.show();
         let _ = window.set_focus();
         let _ = window.emit("portal-visibility", true);

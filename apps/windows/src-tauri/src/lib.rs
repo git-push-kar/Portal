@@ -508,6 +508,9 @@ pub fn run() {
                 target,
             });
             tray::install(app.handle())?;
+            if let Some(window) = app.get_webview_window("main") {
+                tray::fit_to_screen(&window);
+            }
             // Started at sign-in or by the keep-alive task: stay in the tray
             // until opened.
             if background {
