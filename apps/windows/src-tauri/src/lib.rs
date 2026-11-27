@@ -232,6 +232,25 @@ impl NodeEvents for Emit {
     }
 }
 
+/// The user's Downloads folder as Windows knows it, which follows the folder
+/// if it was moved (another drive, OneDrive). Falls back to
+/// %USERPROFILE%\Downloads.
+fn downloads_dir() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    // SAFETY: the returned buffer is owned by us and freed exactly once.
+    unsafe {
+        if let Ok(raw) = SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None) {
+            let path = raw.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(raw.0 as *const _));
+            if let Some(path) = path.filter(|p| p.is_absolute()) {
+                return path;
+            }
+        }
+    }
+    env_dir("USERPROFILE", ".").join("Downloads")
+}
+
 fn env_dir(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
@@ -428,8 +447,12 @@ fn reveal(portal: State<'_, Portal>, path: String) -> Result<(), String> {
     if !canonical.starts_with(&root) {
         return Err("only received files can be revealed".into());
     }
+    // Explorer parses its own command line: a quoted "/select,C: b.pdf"
+    // (what .arg() produces for a path with spaces) makes it ignore the path
+    // and open Documents. Only the path itself may be quoted.
+    use std::os::windows::process::CommandExt;
     std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
+        .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -479,7 +502,7 @@ pub fn run() {
         .manage(toast::ToastState::default())
         .setup(move |app| {
             let data = env_dir("LOCALAPPDATA", ".").join("Portal");
-            let downloads = env_dir("USERPROFILE", ".").join("Downloads").join("Portal");
+            let downloads = downloads_dir().join("Portal");
             let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
             // Portal should keep working without being opened: the first run
             // turns on Start with Windows (hidden, in the tray). If the user
@@ -522,6 +545,9 @@ pub fn run() {
                 data,
                 target,
             });
+            // Load the pop-up window now, hidden, so it is listening before
+            // the first text or file arrives.
+            toast::preload(app.handle());
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
                 tray::fit_to_screen(&window);

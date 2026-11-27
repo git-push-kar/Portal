@@ -14,17 +14,25 @@ pub const LABEL: &str = "toast";
 const WIDTH: f64 = 380.0;
 const MARGIN: f64 = 12.0;
 
+/// Cards wait in `queue` until the page has registered its listeners; one
+/// lock covers both fields so a card cannot slip between the check and the
+/// drain.
 #[derive(Default)]
 pub struct ToastState {
-    ready: Mutex<bool>,
-    queue: Mutex<Vec<Value>>,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    ready: bool,
+    queue: Vec<Value>,
 }
 
 fn ensure(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(w) = app.get_webview_window(LABEL) {
         return Some(w);
     }
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("toast.html".into()))
+    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("toast.html".into()))
         .title("Portal notifications")
         .decorations(false)
         .transparent(true)
@@ -35,8 +43,14 @@ fn ensure(app: &AppHandle) -> Option<WebviewWindow> {
         .focused(false)
         .visible(false)
         .inner_size(WIDTH, 120.0)
-        .build()
-        .ok()
+        .build();
+    // Another thread may have created it in the meantime.
+    built.ok().or_else(|| app.get_webview_window(LABEL))
+}
+
+/// Creates the (hidden) pop-up window at start-up.
+pub fn preload(app: &AppHandle) {
+    let _ = ensure(app);
 }
 
 /// Queues a card. `payload.type` selects the card kind in toast.js.
@@ -44,20 +58,25 @@ pub fn notify(app: &AppHandle, payload: Value) {
     let Some(state) = app.try_state::<ToastState>() else {
         return;
     };
-    if ensure(app).is_none() {
+    let mut inner = state.inner.lock().unwrap();
+    if inner.ready && app.get_webview_window(LABEL).is_some() {
+        let _ = app.emit_to(LABEL, "toast", payload);
         return;
     }
-    if *state.ready.lock().unwrap() {
-        let _ = app.emit_to(LABEL, "toast", payload);
-    } else {
-        state.queue.lock().unwrap().push(payload);
-    }
+    // Not loaded yet (or the window was lost): keep the card for toast_ready.
+    inner.ready = false;
+    inner.queue.push(payload);
+    drop(inner);
+    let _ = ensure(app);
 }
 
+/// Called by the page once its listeners are registered (and again after a
+/// reload), so every queued card reaches it.
 #[tauri::command]
 pub fn toast_ready(app: AppHandle, state: State<'_, ToastState>) {
-    *state.ready.lock().unwrap() = true;
-    for payload in state.queue.lock().unwrap().drain(..) {
+    let mut inner = state.inner.lock().unwrap();
+    inner.ready = true;
+    for payload in inner.queue.drain(..) {
         let _ = app.emit_to(LABEL, "toast", payload);
     }
 }

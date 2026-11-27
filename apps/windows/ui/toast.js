@@ -29,8 +29,17 @@ function formatBytes(n) {
   return `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}`;
 }
 
+// Sizes and shows the window for the current stack. A microtask, not
+// requestAnimationFrame: the window is hidden while empty, and a hidden
+// WebView2 can hold animation frames (and throttle timers), which left new
+// cards waiting until the next one arrived. getBoundingClientRect() forces
+// layout, so the measurement is current either way.
+let fitPending = false;
 function fit() {
-  requestAnimationFrame(() => {
+  if (fitPending) return;
+  fitPending = true;
+  queueMicrotask(() => {
+    fitPending = false;
     const h = Math.ceil(stack.getBoundingClientRect().height);
     if (cards.size === 0) invoke("toast_hide");
     else invoke("toast_resize", { height: h });
@@ -106,7 +115,7 @@ function onUrl(ev, key) {
 }
 
 let seq = 0;
-listen("toast", ({ payload }) => {
+const toastListener = listen("toast", ({ payload }) => {
   const key = payload.key ?? `t${++seq}`;
   switch (payload.type) {
     case "text": return onText(payload, key);
@@ -121,6 +130,8 @@ window.portalToast = { show, remove, schedule, header, el, formatBytes, cards };
 // Pop-ups follow the theme chosen in the main window.
 const setTheme = (value) => { if (value?.theme) document.documentElement.dataset.theme = value.theme; };
 invoke("get_appearance").then(setTheme, () => {});
-listen("appearance", ({ payload }) => setTheme(payload));
+const themeListener = listen("appearance", ({ payload }) => setTheme(payload));
 
-invoke("toast_ready");
+// listen() registers asynchronously; cards emitted before it resolves would be
+// lost, so only ask for queued cards once it has.
+Promise.all([toastListener, themeListener]).finally(() => invoke("toast_ready"));
