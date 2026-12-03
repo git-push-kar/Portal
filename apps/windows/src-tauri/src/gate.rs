@@ -1224,6 +1224,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         CURSOR_X.store(pt.x, Ordering::Relaxed);
         CURSOR_Y.store(pt.y, Ordering::Relaxed);
         let ok = data.as_ref().is_some_and(|d| unsafe { offers_something(d) });
+        trace!("drag enter {:?} at {},{} offers {ok}", self.edge, pt.x, pt.y);
         unsafe {
             *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
             if ok {
